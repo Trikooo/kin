@@ -1,0 +1,44 @@
+# ==============================================================================
+# Kin — Cross-Platform De-Googled Chromium GN Build Arguments
+# Applies on Linux, Windows, and macOS (append OS-specific flags as needed).
+# ==============================================================================
+
+# --- Strip Google Branding, API Keys & Services ---
+is_official_build = false
+is_chrome_branded = false
+use_official_google_api_keys = false
+google_api_key = ""
+google_default_client_id = ""
+google_default_client_secret = ""
+
+# --- Disable Telemetry, Reporting, RLZ, Field Trials & Crash Uploads ---
+enable_reporting = false
+enable_rlz = false
+enable_google_now = false
+enable_media_remoting = false
+enable_remoting = false
+enable_background_mode = false
+enable_clickonce = false
+safe_browsing_mode = 0
+build_with_tflite_lib = false
+chrome_pgo_phase = 0
+
+# --- Disable Google Cloud / Cast / Widevine-by-default / Hangout Services ---
+enable_hangout_services_extension = false
+enable_mdns = false
+enable_service_discovery = false
+enable_vr = false
+enable_arcore = false
+
+# --- Keep Full Extension & Modern Web Capabilities ---
+enable_extensions = true
+enable_pdf = true
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# --- Fast Iterative Development Defaults (override for release builds) ---
+is_debug = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+is_component_build = true

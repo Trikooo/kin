@@ -1,0 +1,29 @@
+# Chromium GN target for kin_core (drop into src/kin/core/BUILD.gn)
+
+source_set("kin_core") {
+  public = [
+    "include/kin/adblock_engine.h",
+    "include/kin/jsonc.h",
+    "include/kin/key_event.h",
+    "include/kin/keymap_engine.h",
+    "include/kin/mode_controller.h",
+    "include/kin/tab_space_model.h",
+    "include/kin/when_expr.h",
+  ]
+
+  sources = [
+    "src/adblock_engine.cpp",
+    "src/jsonc.cpp",
+    "src/key_event.cpp",
+    "src/keymap_engine.cpp",
+    "src/mode_controller.cpp",
+    "src/tab_space_model.cpp",
+    "src/when_expr.cpp",
+  ]
+
+  public_configs = [ ":kin_core_config" ]
+}
+
+config("kin_core_config") {
+  include_dirs = [ "include" ]
+}

@@ -1,0 +1,80 @@
+// Kin Default Keybindings (VSCode-style JSONC)
+// User overrides live in ~/.config/kin/keybindings.json (Linux),
+// ~/Library/Application Support/Kin/keybindings.json (macOS),
+// or %APPDATA%\Kin\keybindings.json (Windows).
+{
+  "version": 1,
+  "options": {
+    "chordTimeoutMs": 600,
+    "layoutMode": "logical",
+    "autoInputOnFocus": true,
+    "ignoreAutofocusOnLoad": true
+  },
+  "bindings": [
+    // Overlays
+    { "key": "b", "command": "tabs.openList", "when": "mode == normal && overlay == none" },
+    { "key": "b", "command": "overlay.dismiss", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "s", "command": "tabs.list.focusSearch", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "e", "command": "tabs.list.toggleEssential", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "v", "command": "tabs.toggleLayout", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "x", "command": "tabs.list.closeSelected", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "t", "command": "palette.open", "when": "mode == normal && overlay == none" },
+    { "key": "l", "command": "palette.editUrl", "when": "mode == normal && overlay == none" },
+    { "key": "u", "command": "hud.toggleUrlBar", "when": "mode == normal && overlay == none" },
+    { "key": "space k", "command": "keybinds.open", "when": "mode == normal && overlay == none" },
+    { "key": "space ,", "command": "settings.open", "when": "mode == normal && overlay == none" },
+    { "key": "mod+,", "command": "settings.open", "when": "true" },
+    { "key": "space s", "command": "spaces.openSwitcher", "when": "mode == normal && overlay == none" },
+    { "key": "space n", "command": "tabs.new", "when": "mode == normal && overlay == none" },
+    { "key": "space u", "command": "hud.toggleUrlBar", "when": "mode == normal && overlay == none" },
+
+    // Link Hints & Copy URL (Arc-style Ctrl+Shift+C globally + single-key `y` in Normal mode)
+    { "key": "f", "command": "hints.follow", "when": "mode == normal && overlay == none" },
+    { "key": "F", "command": "hints.followNewTab", "when": "mode == normal && overlay == none" },
+    { "key": "ctrl+shift+c", "command": "nav.yankUrl", "when": "true" },
+    { "key": "y", "command": "nav.yankUrl", "when": "mode == normal && overlay == none" },
+
+    // Global tab switching (MRU order)
+    { "key": "ctrl+tab", "command": "tabs.nextMRU", "when": "true" },
+    { "key": "ctrl+shift+tab", "command": "tabs.prevMRU", "when": "true" },
+
+    // History & Spaces
+    { "key": "H", "command": "nav.back", "when": "mode == normal && overlay == none" },
+    { "key": "L", "command": "nav.forward", "when": "mode == normal && overlay == none" },
+    { "key": "alt+left", "command": "nav.back", "when": "overlay == none" },
+    { "key": "alt+right", "command": "nav.forward", "when": "overlay == none" },
+    { "key": "alt+1", "command": "spaces.switch", "args": { "index": 0 }, "when": "true" },
+    { "key": "alt+2", "command": "spaces.switch", "args": { "index": 1 }, "when": "true" },
+    { "key": "alt+3", "command": "spaces.switch", "args": { "index": 2 }, "when": "true" },
+
+    // Navigation & Scrolling in Normal mode
+    { "key": "j", "command": "page.scrollDown", "when": "mode == normal && overlay == none" },
+    { "key": "k", "command": "page.scrollUp", "when": "mode == normal && overlay == none" },
+    { "key": "g g", "command": "page.scrollTop", "when": "mode == normal && overlay == none" },
+    { "key": "G", "command": "page.scrollBottom", "when": "mode == normal && overlay == none" },
+    { "key": "r", "command": "nav.reload", "when": "mode == normal && overlay == none" },
+    { "key": "x", "command": "tabs.closeCurrent", "when": "mode == normal && overlay == none" },
+
+    // Overlay Navigation
+    { "key": "j", "command": "overlay.selectNext", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "k", "command": "overlay.selectPrev", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "l", "command": "overlay.selectNext", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "h", "command": "overlay.selectPrev", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "right", "command": "overlay.selectNext", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "left", "command": "overlay.selectPrev", "when": "overlay == tab_list && !overlaySearch" },
+    { "key": "j", "command": "overlay.selectNext", "when": "overlay == settings" },
+    { "key": "k", "command": "overlay.selectPrev", "when": "overlay == settings" },
+    { "key": "down", "command": "overlay.selectNext", "when": "overlay != none" },
+    { "key": "up", "command": "overlay.selectPrev", "when": "overlay != none" },
+    { "key": "enter", "command": "overlay.confirm", "when": "overlay != none" },
+
+    // Mode Transitions
+    { "key": "i", "command": "mode.enterInput", "when": "mode == normal && overlay == none" },
+    { "key": "escape", "command": "mode.exitInput", "when": "mode == input && overlay == none" },
+    { "key": "escape", "command": "overlay.dismiss", "when": "overlay != none" },
+    { "key": "shift+escape", "command": "mode.togglePassthrough", "when": "overlay == none" },
+
+    // Built-in Ad Blocker
+    { "key": "space a", "command": "adblock.toggleSite", "when": "mode == normal && overlay == none" }
+  ]
+}

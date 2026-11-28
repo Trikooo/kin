@@ -1,0 +1,34 @@
+! Title: Kin Built-in Starter Filter List (ABP / EasyList / uBO syntax)
+! Full release builds bundle EasyList + EasyPrivacy + Peter Lowe's list.
+
+! --- Common Ad & Tracker Domains ---
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||google-analytics.com^
+||googletagmanager.com^
+||ads.yahoo.com^
+||adservice.google.com^
+||amazon-adsystem.com^
+||facebook.net^$third-party
+||connect.facebook.net^$script,third-party
+||scorecardresearch.com^
+||outbrain.com^
+||taboola.com^
+||hotjar.com^$script,third-party
+||segment.io^$third-party
+||mixpanel.com^$third-party
+
+! --- Path-based Ad Rules ---
+/ads/banner*$image,script
+/telemetry/collect$third-party
+
+! --- Example Exception Rules ---
+@@||cdn.example.com/analytics-safe.js^$script
+
+! --- Cosmetic Element Hiding Rules ---
+##.ad-banner
+##.sponsored-content
+##[data-ad-slot]
+example.com##.promo-popup
+youtube.com##ytd-ad-slot-renderer
