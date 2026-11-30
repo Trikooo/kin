@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDebug>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -9,7 +10,9 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QProcess>
+#include <QSaveFile>
 #include <QStandardPaths>
+#include <QStringList>
 #include <QWebEnginePage>
 #include <QWebEngineSettings>
 #include <chrono>
@@ -152,11 +155,13 @@ KinWindow::KinWindow(const QString& repo_root, QWidget* parent)
   };
   tab_switcher_->on_set_essential = [this](uint64_t tab_id, bool essential) {
     tab_model_.SetTabEssential(tab_id, essential);
+    ScheduleSessionSave();
     tab_switcher_->Refresh(tab_model_, tab_visuals_, adblock_.total_blocked());
     hud_->ShowToast(essential ? "Added to Essentials" : "Removed from Essentials");
   };
   tab_switcher_->on_reorder_tab = [this](uint64_t tab_id, size_t target_idx) {
     tab_model_.MoveTabInActiveSpace(tab_id, target_idx);
+    ScheduleSessionSave();
     tab_switcher_->Refresh(tab_model_, tab_visuals_, adblock_.total_blocked());
   };
   tab_switcher_->on_clear_tabs = [this]() {
@@ -278,6 +283,10 @@ KinWindow::KinWindow(const QString& repo_root, QWidget* parent)
     LoadKeybindings(true);
   });
 
+  session_save_timer_.setSingleShot(true);
+  session_save_timer_.setInterval(2000);
+  connect(&session_save_timer_, &QTimer::timeout, this, &KinWindow::SaveSession);
+
   SetupInitialSpacesAndTabs();
   LayoutOverlays();
 
@@ -285,12 +294,66 @@ KinWindow::KinWindow(const QString& repo_root, QWidget* parent)
 }
 
 KinWindow::~KinWindow() {
+  SaveSession();
   qApp->removeEventFilter(this);
 }
 
 void KinWindow::SetupProfileAndAdblock() {
-  std::string filters = ReadFileStr(repo_root_ + "/chromium/filter_lists/kin_default_filters.txt");
-  adblock_.LoadFilterList(filters);
+  const QString filter_dir = repo_root_ + "/chromium/filter_lists";
+  const QStringList list_names = {
+      "kin_default_filters.txt",
+      "easylist.txt",
+      "easyprivacy.txt",
+      "peter_lowe.txt",
+  };
+
+  QStringList list_paths;
+  for (const QString& name : list_names) {
+    const QString path = filter_dir + "/" + name;
+    if (QFileInfo::exists(path)) list_paths.push_back(path);
+  }
+
+  const QString cache_path = QDir::homePath() + "/.cache/kin/filters.bin";
+  const QFileInfo cache_info(cache_path);
+  bool cache_fresh = cache_info.exists() && cache_info.size() > 0;
+  if (cache_fresh) {
+    for (const QString& path : list_paths) {
+      if (QFileInfo(path).lastModified() > cache_info.lastModified()) {
+        cache_fresh = false;
+        break;
+      }
+    }
+  }
+  if (qEnvironmentVariableIsSet("KIN_REBUILD_FILTERS")) cache_fresh = false;
+
+  bool loaded = false;
+  if (cache_fresh) {
+    std::string error;
+    loaded = adblock_.LoadBinary(cache_path.toStdString(), &error);
+    if (!loaded) {
+      qWarning() << "Kin: could not load filter cache:"
+                 << QString::fromStdString(error);
+    }
+  }
+
+  if (!loaded) {
+    adblock_.Clear();
+    for (const QString& path : list_paths) {
+      const std::string text = ReadFileStr(path);
+      if (!text.empty()) adblock_.LoadFilterList(text);
+    }
+    QDir().mkpath(QFileInfo(cache_path).absolutePath());
+    std::string error;
+    if (!adblock_.SaveBinary(cache_path.toStdString(), &error)) {
+      qWarning() << "Kin: could not write filter cache:"
+                 << QString::fromStdString(error);
+    }
+  }
+
+  const auto& stats = adblock_.stats();
+  qInfo() << "Kin adblock:" << stats.network_block_rules << "network rules,"
+          << stats.cosmetic_rules << "cosmetic rules"
+          << (loaded ? "(binary cache)" : "(rebuilt from text)");
 
   profile_ = new QWebEngineProfile("kin_preview_profile", this);
   profile_->setHttpUserAgent(
@@ -324,6 +387,31 @@ void KinWindow::LoadKeybindings(bool show_toast) {
 }
 
 void KinWindow::SetupInitialSpacesAndTabs() {
+  session_path_ = QDir::homePath() + "/.config/kin/session.json";
+
+  if (QFile::exists(session_path_)) {
+    const std::string text = ReadFileStr(session_path_);
+    auto parsed = kin::ParseJsonc(text);
+    if (parsed.ok()) {
+      std::string error;
+      if (tab_model_.FromJson(*parsed.value, &error)) {
+        if (tab_model_.ActiveTab()) {
+          ShowActiveTabView();
+        } else {
+          CreateRealTab("Kin — Start", "kin://start", true);
+        }
+        return;
+      }
+      qWarning() << "Kin: could not restore session:"
+                 << QString::fromStdString(error);
+    } else {
+      qWarning() << "Kin: could not parse session (line"
+                 << static_cast<qulonglong>(parsed.line) << "):"
+                 << QString::fromStdString(parsed.error);
+    }
+    hud_->ShowToast("Could not restore session — starting fresh", 3200);
+  }
+
   uint64_t work = tab_model_.CreateSpace("Work", "#7aa2f7");
   uint64_t media = tab_model_.CreateSpace("Media", "#a78bfa");
 
@@ -334,12 +422,18 @@ void KinWindow::SetupInitialSpacesAndTabs() {
 
   tab_model_.SwitchSpaceById(work);
   ShowActiveTabView();
+  ScheduleSessionSave();
 }
 
 uint64_t KinWindow::CreateRealTab(const QString& title, const QString& url, bool activate,
                                   std::optional<uint64_t> space_id) {
   uint64_t tid = tab_model_.OpenTab(title.toStdString(), url.toStdString(), activate, space_id);
+  CreateViewForTab(tid, url);
+  ScheduleSessionSave();
+  return tid;
+}
 
+QWebEngineView* KinWindow::CreateViewForTab(uint64_t tid, const QString& url) {
   auto* view = new QWebEngineView(stack_);
   auto* page = new QWebEnginePage(profile_, view);
   view->setPage(page);
@@ -359,6 +453,7 @@ uint64_t KinWindow::CreateRealTab(const QString& title, const QString& url, bool
 
   connect(view, &QWebEngineView::titleChanged, this, [this, tid](const QString& t) {
     tab_model_.UpdateTab(tid, t.toStdString(), std::nullopt);
+    ScheduleSessionSave();
     if (tab_model_.ActiveTab() && tab_model_.ActiveTab()->id == tid) {
       setWindowTitle("Kin — " + t);
     }
@@ -379,6 +474,7 @@ uint64_t KinWindow::CreateRealTab(const QString& title, const QString& url, bool
     QString s = u.toString();
     if (!s.startsWith("https://kin.local")) {
       tab_model_.UpdateTab(tid, std::nullopt, s.toStdString());
+      ScheduleSessionSave();
       if (tab_model_.ActiveTab() && tab_model_.ActiveTab()->id == tid) {
         hud_->UpdateCurrentUrl(s, s.startsWith("https://"));
       }
@@ -426,7 +522,7 @@ uint64_t KinWindow::CreateRealTab(const QString& title, const QString& url, bool
   } else {
     view->setUrl(QUrl(url));
   }
-  return tid;
+  return view;
 }
 
 void KinWindow::CloseRealTab(uint64_t tab_id) {
@@ -443,26 +539,64 @@ void KinWindow::CloseRealTab(uint64_t tab_id) {
     CreateRealTab("Kin — Start", "kin://start", true);
   }
   ShowActiveTabView();
+  ScheduleSessionSave();
+}
+
+void KinWindow::ScheduleSessionSave() {
+  session_save_timer_.start();
+}
+
+void KinWindow::SaveSession() {
+  if (session_path_.isEmpty()) return;
+
+  const std::string json = tab_model_.ToJson().Dump(2);
+  if (json == last_session_json_) return;
+
+  QDir().mkpath(QFileInfo(session_path_).absolutePath());
+  QSaveFile file(session_path_);
+  if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    qWarning() << "Kin: cannot open session file for writing:" << session_path_;
+    return;
+  }
+  file.write(json.data(), static_cast<qint64>(json.size()));
+  if (!file.commit()) {
+    qWarning() << "Kin: cannot commit session file:" << session_path_;
+    return;
+  }
+  last_session_json_ = json;
+}
+
+void KinWindow::closeEvent(QCloseEvent* event) {
+  SaveSession();
+  QMainWindow::closeEvent(event);
 }
 
 void KinWindow::ShowActiveTabView() {
   const auto* active = tab_model_.ActiveTab();
   if (!active) return;
+
+  // Restored tabs are loaded lazily: only materialize a web view when the
+  // tab becomes active for the first time.
   auto it = views_by_tab_.find(active->id);
-  if (it != views_by_tab_.end()) {
-    stack_->setCurrentWidget(it->second);
-    if (mode_.overlay() == kin::OverlayKind::kNone) {
-      it->second->setFocus();
-    }
-    QString title = it->second->title();
-    setWindowTitle(title.isEmpty() ? "Kin" : ("Kin — " + title));
-    QString u = it->second->url().toString();
-    if (u.startsWith("https://kin.local") || u.isEmpty()) {
-      hud_->UpdateCurrentUrl("kin://start", true);
-    } else {
-      hud_->UpdateCurrentUrl(u, u.startsWith("https://"));
-    }
+  if (it == views_by_tab_.end()) {
+    CreateViewForTab(active->id, QString::fromStdString(active->url));
+    it = views_by_tab_.find(active->id);
+    if (it == views_by_tab_.end()) return;
   }
+
+  stack_->setCurrentWidget(it->second);
+  if (mode_.overlay() == kin::OverlayKind::kNone) {
+    it->second->setFocus();
+  }
+  QString title = it->second->title();
+  setWindowTitle(title.isEmpty() ? "Kin" : ("Kin — " + title));
+  QString u = it->second->url().toString();
+  if (u.startsWith("https://kin.local") || u.isEmpty()) {
+    hud_->UpdateCurrentUrl("kin://start", true);
+  } else {
+    hud_->UpdateCurrentUrl(u, u.startsWith("https://"));
+  }
+  ScheduleSessionSave();
 }
 
 QWebEngineView* KinWindow::ActiveWebView() const {
@@ -1064,6 +1198,8 @@ void KinWindow::ExecuteCommand(const std::string& cmd, const kin::JsonValue& arg
                             u.startsWith("https://"), blocked);
     }
   }
+
+  ScheduleSessionSave();
 }
 
 kin::KeyEvent KinWindow::TranslateKeyEvent(QKeyEvent* ke, kin::KeyEventType type, uint64_t ts) {

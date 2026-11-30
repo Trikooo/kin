@@ -1,11 +1,13 @@
 #pragma once
 
+#include <QCloseEvent>
 #include <QFileSystemWatcher>
 #include <QMainWindow>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QWebEngineProfile>
 #include <QWebEngineView>
+#include <string>
 #include <unordered_map>
 
 #include "adblock_interceptor.h"
@@ -25,6 +27,7 @@ class KinWindow : public QMainWindow {
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
+  void closeEvent(QCloseEvent* event) override;
 
  private:
   void SetupProfileAndAdblock();
@@ -34,9 +37,12 @@ class KinWindow : public QMainWindow {
 
   uint64_t CreateRealTab(const QString& title, const QString& url, bool activate,
                          std::optional<uint64_t> space_id = std::nullopt);
+  QWebEngineView* CreateViewForTab(uint64_t tab_id, const QString& url);
   void CloseRealTab(uint64_t tab_id);
   void ShowActiveTabView();
   QWebEngineView* ActiveWebView() const;
+  void ScheduleSessionSave();
+  void SaveSession();
 
   void ExecuteCommand(const std::string& command, const kin::JsonValue& args);
   void ExecutePaletteResult(const kin::PaletteResult& res, bool open_in_new_tab);
@@ -60,6 +66,9 @@ class KinWindow : public QMainWindow {
 
   QString repo_root_;
   QString user_keybinds_path_;
+  QString session_path_;
+  QTimer session_save_timer_;
+  std::string last_session_json_;
 
   kin::KeymapEngine keymap_;
   kin::ModeController mode_;

@@ -28,7 +28,7 @@ PREVIEW_OBJS := $(patsubst preview/%.cpp,$(BUILD)/preview/%.o,$(PREVIEW_SRCS))
 QT_CFLAGS    := $(shell pkg-config --cflags Qt6Widgets Qt6WebEngineWidgets Qt6WebEngineCore 2>/dev/null)
 QT_LIBS      := $(shell pkg-config --libs Qt6Widgets Qt6WebEngineWidgets Qt6WebEngineCore 2>/dev/null)
 
-.PHONY: all test run-sim preview run-preview clean
+.PHONY: all test run-sim preview run-preview filters clean
 
 all: $(CORE_LIB) $(TEST_BIN) $(SIM_BIN)
 
@@ -66,6 +66,9 @@ test: $(TEST_BIN)
 
 run-sim: $(SIM_BIN)
 	./$(SIM_BIN)
+
+filters:
+	./tools/fetch_filters.sh
 
 clean:
 	rm -rf $(BUILD)

@@ -91,6 +91,12 @@ class TabSpaceModel {
   std::vector<TabInfo> RegularTabsInActiveSpace() const;
   std::vector<TabInfo> TabsInActiveSpace() const;
   std::vector<TabInfo> MruTabsInActiveSpace() const;
+  const std::vector<TabInfo>& tabs() const { return tabs_; }
+
+  // Session persistence. FromJson validates the whole document before
+  // replacing the current state; on failure the model is left untouched.
+  JsonValue ToJson() const;
+  bool FromJson(const JsonValue& json, std::string* error = nullptr);
 
   // MRU cycling for Ctrl+Tab / Ctrl+Shift+Tab
   const TabInfo* CycleTabMRU(int delta);

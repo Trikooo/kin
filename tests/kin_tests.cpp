@@ -1,4 +1,5 @@
 #include <cassert>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -342,6 +343,107 @@ void TestNativeAdblocker() {
   EXPECT_TRUE(yt_css_after.find("ytd-ad-slot-renderer") == std::string::npos);
 }
 
+void TestSessionSerialization() {
+  kin::TabSpaceModel model;
+  uint64_t work = model.CreateSpace("Work", "#7aa2f7");
+  uint64_t media = model.CreateSpace("Media", "#a78bfa");
+  uint64_t t1 = model.OpenTab("Start", "kin://start", true, work);
+  uint64_t t2 = model.OpenTab("Hacker News", "https://news.ycombinator.com", true, work);
+  uint64_t t3 = model.OpenTab("Wikipedia", "https://en.wikipedia.org", true, media);
+  model.SetTabEssential(t2, true);
+  model.ToggleTabLayout();
+  model.SwitchSpaceById(media);
+  EXPECT_EQ(model.ActiveTab()->id, t3);
+
+  std::string dump = model.ToJson().Dump();
+  EXPECT_TRUE(dump.find("\"activeSpaceId\"") != std::string::npos);
+  EXPECT_TRUE(dump.find("\"mru\"") != std::string::npos);
+
+  auto parsed = kin::ParseJsonc(dump);
+  EXPECT_TRUE(parsed.ok());
+
+  kin::TabSpaceModel restored;
+  std::string error;
+  EXPECT_TRUE(restored.FromJson(*parsed.value, &error));
+  EXPECT_TRUE(error.empty());
+  EXPECT_EQ(restored.spaces().size(), size_t{2});
+  EXPECT_EQ(restored.tabs().size(), size_t{3});
+  EXPECT_EQ(restored.ActiveSpace()->id, media);
+  EXPECT_EQ(restored.ActiveTab()->id, t3);
+  EXPECT_EQ(restored.tab_layout(), kin::TabLayout::kHorizontal);
+  EXPECT_EQ(restored.EssentialTabs().size(), size_t{1});
+  EXPECT_EQ(restored.EssentialTabs().front().id, t2);
+
+  // Restored model continues issuing fresh ids.
+  uint64_t t4 = restored.OpenTab("New Tab", "https://example.com", true, work);
+  EXPECT_TRUE(t4 > t3);
+  EXPECT_TRUE(t4 > t2);
+  EXPECT_TRUE(t4 > t1);
+
+  // Invalid sessions are rejected without touching the current model.
+  kin::TabSpaceModel kept;
+  kept.CreateSpace("Keep");
+  kept.OpenTab("Keep", "https://keep.example", true);
+  auto invalid = kin::ParseJsonc(
+      R"({"version":1,"spaces":[{"id":1,"name":"A"}],
+          "tabs":[{"id":1,"spaceId":99,"title":"x","url":"y"}]})");
+  EXPECT_TRUE(invalid.ok());
+  error.clear();
+  EXPECT_TRUE(!kept.FromJson(*invalid.value, &error));
+  EXPECT_TRUE(!error.empty());
+  EXPECT_EQ(kept.spaces().size(), size_t{1});
+  EXPECT_EQ(kept.spaces().front().name, std::string("Keep"));
+}
+
+void TestFilterCache() {
+  kin::AdblockEngine engine;
+  engine.LoadFilterList(ReadFile("chromium/filter_lists/kin_default_filters.txt"));
+  engine.LoadFilterList(
+      "||tracker.example^$third-party\n"
+      "##.cache-test-ad\n"
+      "site.example##.site-ad\n"
+      "site.example#@#.cache-test-ad\n");
+  const auto before = engine.stats();
+
+  auto path = std::filesystem::temp_directory_path() / "kin_filter_cache_test.bin";
+  std::string error;
+  EXPECT_TRUE(engine.SaveBinary(path.string(), &error));
+  EXPECT_TRUE(error.empty());
+
+  kin::AdblockEngine restored;
+  EXPECT_TRUE(restored.LoadBinary(path.string(), &error));
+  EXPECT_TRUE(error.empty());
+  EXPECT_EQ(restored.stats().network_block_rules, before.network_block_rules);
+  EXPECT_EQ(restored.stats().network_exception_rules, before.network_exception_rules);
+  EXPECT_EQ(restored.stats().cosmetic_rules, before.cosmetic_rules);
+  EXPECT_EQ(restored.stats().cosmetic_exception_rules, before.cosmetic_exception_rules);
+
+  auto blocked = restored.ShouldBlock({"https://tracker.example/pixel",
+                                       "https://news.example/",
+                                       kin::ResourceType::kImage});
+  EXPECT_TRUE(blocked.blocked);
+
+  std::string css = restored.BuildCosmeticStylesheet("www.site.example");
+  EXPECT_TRUE(css.find(".site-ad") != std::string::npos);
+  EXPECT_TRUE(css.find(".cache-test-ad") == std::string::npos);
+
+  // A corrupt cache must be rejected without clobbering the existing engine.
+  {
+    std::ofstream bad(path, std::ios::binary | std::ios::trunc);
+    bad << "not a kin cache";
+  }
+  kin::AdblockEngine kept;
+  kept.LoadFilterList("||keep.example^\n");
+  error.clear();
+  EXPECT_TRUE(!kept.LoadBinary(path.string(), &error));
+  EXPECT_TRUE(!error.empty());
+  EXPECT_TRUE(kept.ShouldBlock({"https://keep.example/x", "https://a.test/",
+                                kin::ResourceType::kScript})
+                  .blocked);
+
+  std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int main() {
@@ -351,7 +453,9 @@ int main() {
   TestModeControllerAndAutofocus();
   TestKeymapEngineAndOrphanSuppression();
   TestTabsSpacesAndPalette();
+  TestSessionSerialization();
   TestNativeAdblocker();
+  TestFilterCache();
 
   std::cout << "Kin Core Tests: " << g_passed << " passed, " << g_failed << " failed.\n";
   return g_failed == 0 ? 0 : 1;

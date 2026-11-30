@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
+#include <unordered_set>
 
 namespace kin {
 
@@ -79,6 +81,12 @@ bool LooksLikeUrl(std::string_view s) {
   }
   size_t dot = s.find('.');
   return dot != std::string_view::npos && dot > 0 && dot + 1 < s.size();
+}
+
+bool ParseU64(std::string_view text, uint64_t* value) {
+  if (text.empty()) return false;
+  auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), *value);
+  return error == std::errc() && end == text.data() + text.size();
 }
 
 }  // namespace
@@ -332,6 +340,257 @@ void TabSpaceModel::CommitMRUCycle() {
 
 void TabSpaceModel::ToggleTabLayout() {
   tab_layout_ = (tab_layout_ == TabLayout::kVertical) ? TabLayout::kHorizontal : TabLayout::kVertical;
+}
+
+JsonValue TabSpaceModel::ToJson() const {
+  JsonValue::Object root;
+  root["version"] = int64_t{1};
+  root["activeSpaceId"] = static_cast<int64_t>(active_space_id_);
+  root["activeTabId"] = static_cast<int64_t>(active_tab_id_);
+  root["layout"] = std::string(TabLayoutName(tab_layout_));
+
+  JsonValue::Array spaces;
+  spaces.reserve(spaces_.size());
+  for (const auto& space : spaces_) {
+    JsonValue::Object item;
+    item["id"] = static_cast<int64_t>(space.id);
+    item["name"] = space.name;
+    item["accent"] = space.accent_color;
+    spaces.emplace_back(std::move(item));
+  }
+  root["spaces"] = std::move(spaces);
+
+  JsonValue::Array tabs;
+  tabs.reserve(tabs_.size());
+  for (const auto& tab : tabs_) {
+    JsonValue::Object item;
+    item["id"] = static_cast<int64_t>(tab.id);
+    item["spaceId"] = static_cast<int64_t>(tab.space_id);
+    item["title"] = tab.title;
+    item["url"] = tab.url;
+    item["essential"] = tab.essential;
+    item["pinned"] = tab.pinned;
+    tabs.emplace_back(std::move(item));
+  }
+  root["tabs"] = std::move(tabs);
+
+  JsonValue::Object active_tabs;
+  for (const auto& [space_id, tab_id] : space_active_tab_) {
+    active_tabs[std::to_string(space_id)] = static_cast<int64_t>(tab_id);
+  }
+  root["activeTabs"] = std::move(active_tabs);
+
+  JsonValue::Object mru;
+  for (const auto& [space_id, ids] : space_mru_) {
+    JsonValue::Array list;
+    list.reserve(ids.size());
+    for (uint64_t id : ids) list.emplace_back(static_cast<int64_t>(id));
+    mru[std::to_string(space_id)] = std::move(list);
+  }
+  root["mru"] = std::move(mru);
+
+  return JsonValue(std::move(root));
+}
+
+bool TabSpaceModel::FromJson(const JsonValue& json, std::string* error) {
+  auto fail = [error](std::string message) {
+    if (error) *error = std::move(message);
+    return false;
+  };
+
+  if (!json.IsObject()) return fail("session root must be an object");
+  const JsonValue* version = json.Get("version");
+  if (!version || !version->IsInt() || version->AsInt() != 1) {
+    return fail("unsupported or missing session version");
+  }
+
+  const JsonValue* spaces_json = json.Get("spaces");
+  if (!spaces_json || !spaces_json->IsArray()) {
+    return fail("session is missing its spaces array");
+  }
+  if (spaces_json->AsArray().empty()) {
+    return fail("session must contain at least one space");
+  }
+
+  TabSpaceModel loaded;
+  std::unordered_set<uint64_t> known_spaces;
+  for (const auto& entry : spaces_json->AsArray()) {
+    if (!entry.IsObject()) return fail("space entries must be objects");
+    const JsonValue* id_value = entry.Get("id");
+    if (!id_value || !id_value->IsInt() || id_value->AsInt() <= 0) {
+      return fail("space id must be a positive integer");
+    }
+    uint64_t id = static_cast<uint64_t>(id_value->AsInt());
+    if (!known_spaces.insert(id).second) return fail("duplicate space id");
+
+    const JsonValue* name_value = entry.Get("name");
+    const JsonValue* accent_value = entry.Get("accent");
+    std::string name =
+        (name_value && name_value->IsString()) ? name_value->AsString() : "Space";
+    std::string accent =
+        (accent_value && accent_value->IsString()) ? accent_value->AsString() : "#7aa2f7";
+    loaded.spaces_.push_back({id, std::move(name), std::move(accent)});
+  }
+
+  const JsonValue* tabs_json = json.Get("tabs");
+  if (!tabs_json || !tabs_json->IsArray()) {
+    return fail("session is missing its tabs array");
+  }
+
+  std::unordered_set<uint64_t> known_tabs;
+  for (const auto& entry : tabs_json->AsArray()) {
+    if (!entry.IsObject()) return fail("tab entries must be objects");
+    const JsonValue* id_value = entry.Get("id");
+    const JsonValue* space_value = entry.Get("spaceId");
+    if (!id_value || !id_value->IsInt() || id_value->AsInt() <= 0) {
+      return fail("tab id must be a positive integer");
+    }
+    if (!space_value || !space_value->IsInt() || space_value->AsInt() <= 0) {
+      return fail("tab spaceId must be a positive integer");
+    }
+    uint64_t id = static_cast<uint64_t>(id_value->AsInt());
+    uint64_t space_id = static_cast<uint64_t>(space_value->AsInt());
+    if (!known_tabs.insert(id).second) return fail("duplicate tab id");
+    if (known_spaces.count(space_id) == 0) {
+      return fail("tab references an unknown space");
+    }
+
+    const JsonValue* title_value = entry.Get("title");
+    const JsonValue* url_value = entry.Get("url");
+    const JsonValue* essential_value = entry.Get("essential");
+    const JsonValue* pinned_value = entry.Get("pinned");
+    std::string title =
+        (title_value && title_value->IsString()) ? title_value->AsString() : "";
+    std::string url = (url_value && url_value->IsString()) ? url_value->AsString() : "";
+    bool essential = essential_value && essential_value->AsBool();
+    bool pinned = pinned_value && pinned_value->AsBool();
+    loaded.tabs_.push_back(
+        {id, space_id, std::move(title), std::move(url), essential, pinned, false});
+  }
+
+  uint64_t active_space = loaded.spaces_.front().id;
+  if (const JsonValue* value = json.Get("activeSpaceId");
+      value && value->IsInt() && value->AsInt() > 0) {
+    uint64_t candidate = static_cast<uint64_t>(value->AsInt());
+    if (known_spaces.count(candidate) > 0) active_space = candidate;
+  }
+  loaded.active_space_id_ = active_space;
+
+  loaded.tab_layout_ = TabLayout::kVertical;
+  if (const JsonValue* value = json.Get("layout");
+      value && value->IsString() && value->AsString() == "horizontal") {
+    loaded.tab_layout_ = TabLayout::kHorizontal;
+  }
+
+  std::unordered_map<uint64_t, uint64_t> saved_active;
+  if (const JsonValue* value = json.Get("activeTabs"); value && value->IsObject()) {
+    for (const auto& [key, tab_value] : value->AsObject()) {
+      uint64_t space_id = 0;
+      if (!ParseU64(key, &space_id) || known_spaces.count(space_id) == 0) continue;
+      if (!tab_value.IsInt() || tab_value.AsInt() <= 0) continue;
+      uint64_t tab_id = static_cast<uint64_t>(tab_value.AsInt());
+      if (known_tabs.count(tab_id) == 0) continue;
+      for (const auto& tab : loaded.tabs_) {
+        if (tab.id == tab_id && tab.space_id == space_id) {
+          saved_active[space_id] = tab_id;
+          break;
+        }
+      }
+    }
+  }
+
+  uint64_t active_tab = 0;
+  if (const JsonValue* value = json.Get("activeTabId");
+      value && value->IsInt() && value->AsInt() > 0) {
+    uint64_t candidate = static_cast<uint64_t>(value->AsInt());
+    if (known_tabs.count(candidate) > 0) active_tab = candidate;
+  }
+  if (active_tab != 0) {
+    for (const auto& tab : loaded.tabs_) {
+      if (tab.id == active_tab) {
+        loaded.active_space_id_ = tab.space_id;
+        break;
+      }
+    }
+  } else {
+    auto it = saved_active.find(loaded.active_space_id_);
+    if (it != saved_active.end()) active_tab = it->second;
+  }
+  if (active_tab == 0) {
+    for (const auto& tab : loaded.tabs_) {
+      if (tab.space_id == loaded.active_space_id_) {
+        active_tab = tab.id;
+        break;
+      }
+    }
+  }
+  loaded.active_tab_id_ = active_tab;
+
+  std::unordered_map<uint64_t, std::vector<uint64_t>> tabs_by_space;
+  for (const auto& tab : loaded.tabs_) tabs_by_space[tab.space_id].push_back(tab.id);
+
+  if (const JsonValue* value = json.Get("mru"); value && value->IsObject()) {
+    for (const auto& [key, list_value] : value->AsObject()) {
+      uint64_t space_id = 0;
+      if (!ParseU64(key, &space_id) || known_spaces.count(space_id) == 0 ||
+          !list_value.IsArray()) {
+        continue;
+      }
+      auto& mru = loaded.space_mru_[space_id];
+      std::unordered_set<uint64_t> seen;
+      for (const auto& id_value : list_value.AsArray()) {
+        if (!id_value.IsInt() || id_value.AsInt() <= 0) continue;
+        uint64_t tab_id = static_cast<uint64_t>(id_value.AsInt());
+        if (known_tabs.count(tab_id) == 0 || !seen.insert(tab_id).second) continue;
+        bool belongs = false;
+        for (uint64_t candidate : tabs_by_space[space_id]) {
+          if (candidate == tab_id) {
+            belongs = true;
+            break;
+          }
+        }
+        if (belongs) mru.push_back(tab_id);
+      }
+    }
+  }
+  for (const auto& [space_id, ids] : tabs_by_space) {
+    auto& mru = loaded.space_mru_[space_id];
+    std::unordered_set<uint64_t> seen(mru.begin(), mru.end());
+    for (uint64_t tab_id : ids) {
+      if (seen.insert(tab_id).second) mru.push_back(tab_id);
+    }
+  }
+
+  for (const auto& [space_id, ids] : tabs_by_space) {
+    uint64_t active = 0;
+    if (space_id == loaded.active_space_id_ && loaded.active_tab_id_ != 0) {
+      active = loaded.active_tab_id_;
+    } else {
+      auto it = saved_active.find(space_id);
+      if (it != saved_active.end()) active = it->second;
+    }
+    if (active == 0 && !ids.empty()) active = ids.front();
+    loaded.space_active_tab_[space_id] = active;
+  }
+
+  uint64_t max_space_id = 0;
+  for (const auto& space : loaded.spaces_) {
+    max_space_id = std::max(max_space_id, space.id);
+  }
+  uint64_t max_tab_id = 0;
+  for (const auto& tab : loaded.tabs_) {
+    max_tab_id = std::max(max_tab_id, tab.id);
+  }
+  if (max_space_id == UINT64_MAX || max_tab_id == UINT64_MAX) {
+    return fail("session id space exhausted");
+  }
+  loaded.next_space_id_ = max_space_id + 1;
+  loaded.next_tab_id_ = max_tab_id + 1;
+  loaded.mru_cycling_ = false;
+  loaded.mru_cursor_ = 0;
+
+  *this = std::move(loaded);
+  return true;
 }
 
 std::vector<TabInfo> TabSpaceModel::FilterTabsInActiveSpace(std::string_view query) const {

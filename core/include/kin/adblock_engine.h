@@ -50,6 +50,12 @@ class AdblockEngine {
   FilterListStats LoadFilterList(std::string_view list_text);
   void Clear();
 
+  // Versioned binary cache of the parsed rule set. Loading rebuilds the
+  // lookup indexes without re-parsing the text lists. On failure the engine
+  // is left untouched.
+  bool SaveBinary(const std::string& path, std::string* error = nullptr) const;
+  bool LoadBinary(const std::string& path, std::string* error = nullptr);
+
   // Evaluates whether a network request should be blocked.
   AdblockMatchResult ShouldBlock(const RequestInfo& req);
 
@@ -78,6 +84,7 @@ class AdblockEngine {
     std::string raw;
     std::string pattern;          // Lowercased pattern
     std::string domain_anchor;    // Non-empty for ||domain.com^ rules
+    std::string literal;          // Longest literal run, used as a fast prefilter
     bool is_exception = false;
     bool anchor_domain = false;
     bool anchor_start = false;
@@ -97,6 +104,7 @@ class AdblockEngine {
   };
 
   void AddRuleLine(std::string_view raw_line);
+  void RebuildIndexes();
   bool MatchesNetworkRule(const NetworkRule& rule,
                           std::string_view lower_url,
                           std::string_view req_host,
