@@ -148,12 +148,102 @@ void TabSpaceModel::TouchMRU(uint64_t space_id, uint64_t tab_id) {
   mru.insert(mru.begin(), tab_id);
 }
 
+uint64_t TabSpaceModel::CreateTabGroup(std::string name, std::string color,
+                                       std::optional<uint64_t> space_id) {
+  if (spaces_.empty()) CreateSpace("Default");
+  uint64_t sid = space_id.value_or(active_space_id_);
+  uint64_t gid = next_group_id_++;
+  groups_.push_back({gid, sid, std::move(name), std::move(color), false});
+  return gid;
+}
+
+bool TabSpaceModel::AssignTabToGroup(uint64_t tab_id, uint64_t group_id) {
+  if (group_id != 0 && !FindGroup(group_id)) return false;
+  for (auto& t : tabs_) {
+    if (t.id == tab_id) {
+      t.group_id = group_id;
+      if (group_id != 0) t.essential = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+uint64_t TabSpaceModel::GroupTabsTogether(uint64_t tab_a, uint64_t tab_b) {
+  if (tab_a == tab_b) return 0;
+  TabInfo* a = nullptr;
+  TabInfo* b = nullptr;
+  for (auto& t : tabs_) {
+    if (t.id == tab_a) a = &t;
+    if (t.id == tab_b) b = &t;
+  }
+  if (!a || !b) return 0;
+  uint64_t gid = b->group_id ? b->group_id : a->group_id;
+  if (gid == 0) {
+    static const char* kPalette[] = {"#7aa2f7", "#a78bfa", "#4ade80", "#f59e0b", "#f472b6"};
+    size_t idx = groups_.size() % 5;
+    gid = CreateTabGroup("Group " + std::to_string(groups_.size() + 1), kPalette[idx], b->space_id);
+  }
+  a->essential = false;
+  b->essential = false;
+  a->space_id = b->space_id;
+  a->group_id = gid;
+  b->group_id = gid;
+  return gid;
+}
+
+bool TabSpaceModel::ToggleGroupCollapsed(uint64_t group_id) {
+  for (auto& g : groups_) {
+    if (g.id == group_id) {
+      g.collapsed = !g.collapsed;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool TabSpaceModel::RenameTabGroup(uint64_t group_id, std::string name) {
+  for (auto& g : groups_) {
+    if (g.id == group_id) {
+      g.name = std::move(name);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool TabSpaceModel::DeleteTabGroup(uint64_t group_id) {
+  auto prev = groups_.size();
+  groups_.erase(std::remove_if(groups_.begin(), groups_.end(),
+                               [&](const TabGroupInfo& g) { return g.id == group_id; }),
+                groups_.end());
+  for (auto& t : tabs_) {
+    if (t.group_id == group_id) t.group_id = 0;
+  }
+  return groups_.size() != prev;
+}
+
+const TabGroupInfo* TabSpaceModel::FindGroup(uint64_t group_id) const {
+  for (const auto& g : groups_) {
+    if (g.id == group_id) return &g;
+  }
+  return nullptr;
+}
+
+std::vector<TabGroupInfo> TabSpaceModel::GroupsInActiveSpace() const {
+  std::vector<TabGroupInfo> out;
+  for (const auto& g : groups_) {
+    if (g.space_id == active_space_id_) out.push_back(g);
+  }
+  return out;
+}
+
 uint64_t TabSpaceModel::OpenTab(std::string title, std::string url, bool activate,
                                 std::optional<uint64_t> space_id) {
   if (spaces_.empty()) CreateSpace("Default");
   uint64_t sid = space_id.value_or(active_space_id_);
   uint64_t tid = next_tab_id_++;
-  tabs_.push_back({tid, sid, std::move(title), std::move(url), false, false, false});
+  tabs_.push_back({tid, sid, 0, std::move(title), std::move(url), false, false, false});
   if (activate) {
     TouchMRU(sid, tid);
     space_active_tab_[sid] = tid;
@@ -360,12 +450,26 @@ JsonValue TabSpaceModel::ToJson() const {
   }
   root["spaces"] = std::move(spaces);
 
+  JsonValue::Array groups;
+  groups.reserve(groups_.size());
+  for (const auto& g : groups_) {
+    JsonValue::Object item;
+    item["id"] = static_cast<int64_t>(g.id);
+    item["spaceId"] = static_cast<int64_t>(g.space_id);
+    item["name"] = g.name;
+    item["color"] = g.color;
+    item["collapsed"] = g.collapsed;
+    groups.emplace_back(std::move(item));
+  }
+  root["groups"] = std::move(groups);
+
   JsonValue::Array tabs;
   tabs.reserve(tabs_.size());
   for (const auto& tab : tabs_) {
     JsonValue::Object item;
     item["id"] = static_cast<int64_t>(tab.id);
     item["spaceId"] = static_cast<int64_t>(tab.space_id);
+    if (tab.group_id != 0) item["groupId"] = static_cast<int64_t>(tab.group_id);
     item["title"] = tab.title;
     item["url"] = tab.url;
     item["essential"] = tab.essential;
@@ -432,6 +536,27 @@ bool TabSpaceModel::FromJson(const JsonValue& json, std::string* error) {
     loaded.spaces_.push_back({id, std::move(name), std::move(accent)});
   }
 
+  std::unordered_set<uint64_t> known_groups;
+  if (const JsonValue* groups_json = json.Get("groups"); groups_json && groups_json->IsArray()) {
+    for (const auto& entry : groups_json->AsArray()) {
+      if (!entry.IsObject()) continue;
+      const JsonValue* id_v = entry.Get("id");
+      const JsonValue* sp_v = entry.Get("spaceId");
+      if (!id_v || !id_v->IsInt() || id_v->AsInt() <= 0) continue;
+      if (!sp_v || !sp_v->IsInt() || sp_v->AsInt() <= 0) continue;
+      uint64_t gid = static_cast<uint64_t>(id_v->AsInt());
+      uint64_t sid = static_cast<uint64_t>(sp_v->AsInt());
+      if (known_spaces.count(sid) == 0 || !known_groups.insert(gid).second) continue;
+      const JsonValue* nv = entry.Get("name");
+      const JsonValue* cv = entry.Get("color");
+      const JsonValue* colv = entry.Get("collapsed");
+      loaded.groups_.push_back({gid, sid,
+                                (nv && nv->IsString()) ? nv->AsString() : "Group",
+                                (cv && cv->IsString()) ? cv->AsString() : "#7aa2f7",
+                                colv && colv->AsBool()});
+    }
+  }
+
   const JsonValue* tabs_json = json.Get("tabs");
   if (!tabs_json || !tabs_json->IsArray()) {
     return fail("session is missing its tabs array");
@@ -459,13 +584,19 @@ bool TabSpaceModel::FromJson(const JsonValue& json, std::string* error) {
     const JsonValue* url_value = entry.Get("url");
     const JsonValue* essential_value = entry.Get("essential");
     const JsonValue* pinned_value = entry.Get("pinned");
+    const JsonValue* group_value = entry.Get("groupId");
+    uint64_t group_id = 0;
+    if (group_value && group_value->IsInt() && group_value->AsInt() > 0) {
+      uint64_t candidate = static_cast<uint64_t>(group_value->AsInt());
+      if (known_groups.count(candidate) > 0) group_id = candidate;
+    }
     std::string title =
         (title_value && title_value->IsString()) ? title_value->AsString() : "";
     std::string url = (url_value && url_value->IsString()) ? url_value->AsString() : "";
     bool essential = essential_value && essential_value->AsBool();
     bool pinned = pinned_value && pinned_value->AsBool();
     loaded.tabs_.push_back(
-        {id, space_id, std::move(title), std::move(url), essential, pinned, false});
+        {id, space_id, group_id, std::move(title), std::move(url), essential, pinned, false});
   }
 
   uint64_t active_space = loaded.spaces_.front().id;
@@ -581,10 +712,15 @@ bool TabSpaceModel::FromJson(const JsonValue& json, std::string* error) {
   for (const auto& tab : loaded.tabs_) {
     max_tab_id = std::max(max_tab_id, tab.id);
   }
-  if (max_space_id == UINT64_MAX || max_tab_id == UINT64_MAX) {
+  uint64_t max_group_id = 0;
+  for (const auto& g : loaded.groups_) {
+    max_group_id = std::max(max_group_id, g.id);
+  }
+  if (max_space_id == UINT64_MAX || max_tab_id == UINT64_MAX || max_group_id == UINT64_MAX) {
     return fail("session id space exhausted");
   }
   loaded.next_space_id_ = max_space_id + 1;
+  loaded.next_group_id_ = max_group_id + 1;
   loaded.next_tab_id_ = max_tab_id + 1;
   loaded.mru_cycling_ = false;
   loaded.mru_cursor_ = 0;
@@ -636,22 +772,8 @@ std::vector<PaletteResult> TabSpaceModel::QueryPalette(std::string_view raw_quer
   bool commands_only = !trimmed.empty() && trimmed[0] == '>';
   std::string effective = commands_only ? Trim(std::string_view(trimmed).substr(1)) : trimmed;
 
-  // Empty query (Arc-style calm initial state): show only open tabs in active space
+  // Empty query: no open tabs in `t`/`l` (caller populates recent History)
   if (!commands_only && effective.empty()) {
-    for (const auto& t : tabs_) {
-      if (t.space_id != active_space_id_) continue;
-      PaletteResult r;
-      r.kind = PaletteResultKind::kOpenTab;
-      r.title = t.title;
-      r.subtitle = t.url;
-      r.tab_id = t.id;
-      r.target_url = t.url;
-      r.score = (t.id == active_tab_id_) ? 50 : 100;
-      results.push_back(std::move(r));
-    }
-    std::sort(results.begin(), results.end(), [](const PaletteResult& a, const PaletteResult& b) {
-      return a.score > b.score;
-    });
     return results;
   }
 
@@ -679,24 +801,7 @@ std::vector<PaletteResult> TabSpaceModel::QueryPalette(std::string_view raw_quer
     }
   }
 
-  // 2. Open tabs across spaces
-  if (!commands_only) {
-    for (const auto& t : tabs_) {
-      int sc = std::max(FuzzyMatchScore(effective, t.title), FuzzyMatchScore(effective, t.url));
-      if (sc > 0) {
-        PaletteResult r;
-        r.kind = PaletteResultKind::kOpenTab;
-        r.title = t.title;
-        r.subtitle = t.url;
-        r.tab_id = t.id;
-        r.target_url = t.url;
-        r.score = sc + (t.space_id == active_space_id_ ? 30 : 0);
-        results.push_back(std::move(r));
-      }
-    }
-  }
-
-  // 3. Extensions
+  // 2. Extensions (open tabs live in `b`, not `t`/`l`)
   if (!commands_only) {
     for (const auto& ext : extensions_) {
       int sc = std::max(FuzzyMatchScore(effective, ext.name), FuzzyMatchScore(effective, ext.description));

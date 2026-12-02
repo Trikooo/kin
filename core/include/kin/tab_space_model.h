@@ -23,9 +23,18 @@ struct SpaceInfo {
   std::string accent_color;
 };
 
+struct TabGroupInfo {
+  uint64_t id = 0;
+  uint64_t space_id = 0;
+  std::string name;
+  std::string color = "#7aa2f7";
+  bool collapsed = false;
+};
+
 struct TabInfo {
   uint64_t id = 0;
   uint64_t space_id = 0;
+  uint64_t group_id = 0;  // 0 = ungrouped
   std::string title;
   std::string url;
   bool essential = false;
@@ -76,6 +85,17 @@ class TabSpaceModel {
   const SpaceInfo* ActiveSpace() const;
   const std::vector<SpaceInfo>& spaces() const { return spaces_; }
 
+  // Tab Groups (Ardia/Arc collapsible named groups per Space)
+  uint64_t CreateTabGroup(std::string name, std::string color = "#7aa2f7",
+                          std::optional<uint64_t> space_id = std::nullopt);
+  bool AssignTabToGroup(uint64_t tab_id, uint64_t group_id);
+  uint64_t GroupTabsTogether(uint64_t tab_a, uint64_t tab_b);
+  bool ToggleGroupCollapsed(uint64_t group_id);
+  bool RenameTabGroup(uint64_t group_id, std::string name);
+  bool DeleteTabGroup(uint64_t group_id);
+  const TabGroupInfo* FindGroup(uint64_t group_id) const;
+  std::vector<TabGroupInfo> GroupsInActiveSpace() const;
+
   // Tabs
   uint64_t OpenTab(std::string title, std::string url, bool activate = true,
                    std::optional<uint64_t> space_id = std::nullopt);
@@ -123,12 +143,14 @@ class TabSpaceModel {
   std::vector<uint64_t>& EnsureMruList(uint64_t space_id);
 
   uint64_t next_space_id_ = 1;
+  uint64_t next_group_id_ = 1;
   uint64_t next_tab_id_ = 1;
   uint64_t active_space_id_ = 0;
   uint64_t active_tab_id_ = 0;
   TabLayout tab_layout_ = TabLayout::kVertical;
 
   std::vector<SpaceInfo> spaces_;
+  std::vector<TabGroupInfo> groups_;
   std::vector<TabInfo> tabs_;
   std::unordered_map<uint64_t, std::vector<uint64_t>> space_mru_;  // front = most recent
   std::unordered_map<uint64_t, uint64_t> space_active_tab_;

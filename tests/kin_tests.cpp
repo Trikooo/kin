@@ -6,6 +6,8 @@
 #include <string>
 
 #include "kin/adblock_engine.h"
+#include "kin/browser_data.h"
+#include "kin/browser_importer.h"
 #include "kin/jsonc.h"
 #include "kin/key_event.h"
 #include "kin/keymap_engine.h"
@@ -289,9 +291,45 @@ void TestTabsSpacesAndPalette() {
   EXPECT_EQ(model.RegularTabsInActiveSpace().size(), size_t{2});
   EXPECT_TRUE(model.MoveTabInActiveSpace(t3, 0));
   EXPECT_EQ(model.RegularTabsInActiveSpace().front().id, t3);
+
+  // Tab Groups & persistence round-trip
+  uint64_t gid = model.GroupTabsTogether(t2, t3);
+  EXPECT_TRUE(gid > 0);
+  EXPECT_EQ(model.GroupsInActiveSpace().size(), size_t{1});
+  auto saved = model.ToJson();
+  kin::TabSpaceModel restored;
+  EXPECT_TRUE(restored.FromJson(saved));
+  EXPECT_EQ(restored.GroupsInActiveSpace().size(), size_t{1});
+
   auto cleared = model.ClearRegularTabsInActiveSpace();
   EXPECT_EQ(cleared.size(), size_t{2});
   EXPECT_EQ(model.EssentialTabs().size(), size_t{1});
+}
+
+void TestBrowserDataStore() {
+  kin::BrowserDataStore store;
+  store.RecordVisit("https://github.com/kin", "Kin Repo", 1700000100);
+  store.RecordVisit("https://news.ycombinator.com", "Hacker News", 1700000200);
+  store.RecordVisit("https://github.com/kin", "Kin Repo", 1700000300);
+
+  auto hits = store.SearchHistory("kin");
+  EXPECT_EQ(hits.size(), size_t{1});
+  EXPECT_EQ(hits.front().visit_count, 2);
+
+  store.AddBookmark("https://neovim.io", "Neovim", "Dev");
+  EXPECT_EQ(store.SearchBookmarks("nvim").size(), size_t{1});
+
+  uint64_t dl_id = store.NextDownloadId();
+  store.UpsertDownload({dl_id, "kin.tar.gz", "https://kin.dev/kin.tar.gz", "/tmp/kin.tar.gz",
+                        1024, 2048, "completed", 1700000400});
+  EXPECT_EQ(store.downloads().size(), size_t{1});
+
+  auto json = store.ToJson();
+  kin::BrowserDataStore reloaded;
+  EXPECT_TRUE(reloaded.FromJson(json));
+  EXPECT_EQ(reloaded.history().size(), size_t{2});
+  EXPECT_EQ(reloaded.bookmarks().size(), size_t{1});
+  EXPECT_EQ(reloaded.downloads().size(), size_t{1});
 }
 
 void TestNativeAdblocker() {
@@ -444,6 +482,39 @@ void TestFilterCache() {
   std::filesystem::remove(path);
 }
 
+void TestNewBindingsAndPaletteNoSwitchTab() {
+  kin::KeymapEngine engine(kin::PlatformOS::kLinux);
+  auto loaded = engine.LoadJsonc(
+      ReadFile("chromium/default_keybindings.jsonc"), false);
+  EXPECT_TRUE(loaded.ok);
+
+  kin::ModeController mode(engine.options().mode_options);
+  kin::EvalContext ctx;
+
+  auto res_i = engine.HandleEvent(MakeKeyDown("i", "KeyI", 100), mode, ctx);
+  EXPECT_EQ(res_i.action, kin::DispatchAction::kExecuteCommand);
+  EXPECT_EQ(res_i.command, std::string("mode.enterInputFocusFirst"));
+
+  auto res_a = engine.HandleEvent(MakeKeyDown("a", "KeyA", 200), mode, ctx);
+  EXPECT_EQ(res_a.action, kin::DispatchAction::kExecuteCommand);
+  EXPECT_EQ(res_a.command, std::string("mode.enterInput"));
+
+  auto res_q = engine.HandleEvent(MakeKeyDown("?", "Slash", 300), mode, ctx);
+  EXPECT_EQ(res_q.action, kin::DispatchAction::kExecuteCommand);
+  EXPECT_EQ(res_q.command, std::string("keybinds.open"));
+
+  // Palette queries must never return Switch to Tab (kOpenTab).
+  kin::TabSpaceModel model;
+  uint64_t work = model.CreateSpace("Work");
+  model.OpenTab("Kin Browser", "https://github.com/trikoo/kin", true, work);
+  for (const auto& item : model.QueryPalette("", engine)) {
+    EXPECT_TRUE(item.kind != kin::PaletteResultKind::kOpenTab);
+  }
+  for (const auto& item : model.QueryPalette("github", engine)) {
+    EXPECT_TRUE(item.kind != kin::PaletteResultKind::kOpenTab);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -453,9 +524,11 @@ int main() {
   TestModeControllerAndAutofocus();
   TestKeymapEngineAndOrphanSuppression();
   TestTabsSpacesAndPalette();
+  TestBrowserDataStore();
   TestSessionSerialization();
   TestNativeAdblocker();
   TestFilterCache();
+  TestNewBindingsAndPaletteNoSwitchTab();
 
   std::cout << "Kin Core Tests: " << g_passed << " passed, " << g_failed << " failed.\n";
   return g_failed == 0 ? 0 : 1;

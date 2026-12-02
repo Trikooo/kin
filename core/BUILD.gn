@@ -3,6 +3,8 @@
 source_set("kin_core") {
   public = [
     "include/kin/adblock_engine.h",
+    "include/kin/browser_data.h",
+    "include/kin/browser_importer.h",
     "include/kin/jsonc.h",
     "include/kin/key_event.h",
     "include/kin/keymap_engine.h",
@@ -13,6 +15,8 @@ source_set("kin_core") {
 
   sources = [
     "src/adblock_engine.cpp",
+    "src/browser_data.cpp",
+    "src/browser_importer.cpp",
     "src/jsonc.cpp",
     "src/key_event.cpp",
     "src/keymap_engine.cpp",

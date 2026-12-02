@@ -17,7 +17,7 @@ namespace {
 KinTheme MakeObsidianTheme() {
   KinTheme t;
   t.id = "obsidian";
-  t.name = "Obsidian Glass";
+  t.name = "Dark";
   t.glass_tint = QColor(18, 20, 26, 178);      // Rich translucent frost (~70% tint over saturated blur)
   t.surface_bg = QColor(22, 24, 30, 232);
   t.surface_card = QColor(255, 255, 255, 18);
@@ -43,7 +43,7 @@ KinTheme MakeObsidianTheme() {
 KinTheme MakeSlateGlassTheme() {
   KinTheme t = MakeObsidianTheme();
   t.id = "slate";
-  t.name = "Midnight Acrylic";
+  t.name = "Slate";
   t.glass_tint = QColor(26, 36, 52, 168);      // Cooler translucent acrylic like Zen
   t.surface_bg = QColor(30, 40, 56, 224);
   t.blur_saturation = 1.95;
@@ -55,7 +55,7 @@ KinTheme MakeSlateGlassTheme() {
 KinTheme MakeGraphiteTheme() {
   KinTheme t = MakeObsidianTheme();
   t.id = "graphite";
-  t.name = "Pure Graphite";
+  t.name = "Graphite";
   t.glass_tint = QColor(24, 24, 27, 188);
   t.surface_bg = QColor(26, 26, 29, 236);
   t.blur_saturation = 1.55;
@@ -343,7 +343,8 @@ int CommandBarAnchorTopY(int viewport_height) {
   return std::max(64, static_cast<int>(viewport_height * 0.32));
 }
 
-void DrawKinPanel(QPainter& p, const QRect& rect, int radius) {
+void DrawKinPanel(QPainter& p, const QRect& rect, int radius,
+                  const QSize& viewport_size, const QPoint& viewport_origin) {
   const auto& th = KinTheme::Current();
   const int r = (radius < 0) ? th.panel_radius : radius;
   const int pad = 56;
@@ -364,11 +365,17 @@ void DrawKinPanel(QPainter& p, const QRect& rect, int radius) {
   p.setClipPath(bg);
 
   const QPixmap& backdrop = CurrentVibrancyBackdrop();
-  if (!backdrop.isNull() && p.device() && p.device()->width() > 0 && p.device()->height() > 0) {
-    // Map `rect` in widget coordinates to the 0.25x downsampled vibrancy backdrop smoothly
-    const qreal sx = static_cast<qreal>(backdrop.width()) / static_cast<qreal>(p.device()->width());
-    const qreal sy = static_cast<qreal>(backdrop.height()) / static_cast<qreal>(p.device()->height());
-    QRectF src_rect(rect.left() * sx, rect.top() * sy, rect.width() * sx, rect.height() * sy);
+  const int vp_w = viewport_size.isValid() ? viewport_size.width()
+                                           : (p.device() ? p.device()->width() : 0);
+  const int vp_h = viewport_size.isValid() ? viewport_size.height()
+                                           : (p.device() ? p.device()->height() : 0);
+  if (!backdrop.isNull() && vp_w > 0 && vp_h > 0) {
+    // Map `rect` in logical window coordinates to the 0.25x downsampled vibrancy backdrop smoothly
+    const qreal sx = static_cast<qreal>(backdrop.width()) / static_cast<qreal>(vp_w);
+    const qreal sy = static_cast<qreal>(backdrop.height()) / static_cast<qreal>(vp_h);
+    const qreal vx = viewport_size.isValid() ? viewport_origin.x() : rect.left();
+    const qreal vy = viewport_size.isValid() ? viewport_origin.y() : rect.top();
+    QRectF src_rect(vx * sx, vy * sy, rect.width() * sx, rect.height() * sy);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
     p.drawPixmap(QRectF(rect), backdrop, src_rect);
     p.fillRect(rect, th.glass_tint);
@@ -460,6 +467,200 @@ void DrawSettingsIcon(QPainter& p, const QRectF& box, const QColor& col) {
   p.restore();
 }
 
+void DrawKinButtonShell(QPainter& p, const QRect& rect, KinButtonVariant variant,
+                        const KinButtonState& state, int radius, QColor* out_fg) {
+  const auto& th = KinTheme::Current();
+  QColor fill(0, 0, 0, 0);
+  QColor border(0, 0, 0, 0);
+  QColor fg = th.text_primary;
+
+  switch (variant) {
+    case KinButtonVariant::kPrimary:
+      if (state.disabled) {
+        fill = QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 70);
+        fg = QColor(20, 24, 34, 150);
+      } else if (state.hovered) {
+        fill = th.accent.lighter(110);
+        border = QColor(255, 255, 255, 70);
+        fg = QColor(11, 14, 20);
+      } else if (state.selected) {
+        fill = th.accent;
+        border = QColor(255, 255, 255, 95);
+        fg = QColor(11, 14, 20);
+      } else {
+        fill = th.accent;
+        fg = QColor(11, 14, 20);
+      }
+      break;
+
+    case KinButtonVariant::kSecondary:
+      if (state.disabled) {
+        fill = QColor(255, 255, 255, 8);
+        border = QColor(255, 255, 255, 12);
+        fg = th.text_muted;
+      } else if (state.selected) {
+        fill = QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 44);
+        border = QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 170);
+        fg = th.text_primary;
+      } else if (state.hovered) {
+        fill = QColor(255, 255, 255, 28);
+        border = QColor(255, 255, 255, 42);
+        fg = th.text_primary;
+      } else {
+        fill = QColor(255, 255, 255, 16);
+        border = QColor(255, 255, 255, 24);
+        fg = th.text_secondary;
+      }
+      break;
+
+    case KinButtonVariant::kOutline:
+      if (state.disabled) {
+        fill = QColor(0, 0, 0, 0);
+        border = QColor(255, 255, 255, 16);
+        fg = th.text_muted;
+      } else if (state.selected) {
+        fill = QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 34);
+        border = QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 190);
+        fg = th.text_primary;
+      } else if (state.hovered) {
+        fill = QColor(255, 255, 255, 22);
+        border = QColor(255, 255, 255, 76);
+        fg = th.text_primary;
+      } else {
+        fill = QColor(255, 255, 255, 7);
+        border = QColor(255, 255, 255, 38);
+        fg = th.text_secondary;
+      }
+      break;
+
+    case KinButtonVariant::kGhost:
+      if (state.disabled) {
+        fg = th.text_muted;
+      } else if (state.selected) {
+        fill = th.selection_fill;
+        fg = th.text_primary;
+      } else if (state.hovered) {
+        fill = QColor(255, 255, 255, 18);
+        fg = th.text_primary;
+      } else {
+        fg = th.text_muted;
+      }
+      break;
+
+    case KinButtonVariant::kDanger:
+      if (state.disabled) {
+        fg = th.text_muted;
+      } else if (state.hovered || state.selected) {
+        fill = QColor(239, 68, 68, 64);
+        border = QColor(239, 68, 68, 120);
+        fg = QColor(255, 148, 148);
+      } else {
+        fg = th.text_secondary;
+      }
+      break;
+  }
+
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  QRectF rf = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5);
+  QPainterPath path;
+  path.addRoundedRect(rf, radius, radius);
+  if (fill.alpha() > 0) p.fillPath(path, fill);
+  if (border.alpha() > 0) {
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(border, 1.0));
+    p.drawPath(path);
+  }
+  p.restore();
+  if (out_fg) *out_fg = fg;
+}
+
+void DrawKinButton(QPainter& p, const QRect& rect, const QString& label,
+                   KinButtonVariant variant, const KinButtonState& state,
+                   int radius, const QFont* font_override) {
+  QColor fg;
+  DrawKinButtonShell(p, rect, variant, state, radius, &fg);
+  p.save();
+  p.setFont(font_override ? *font_override : UiFont(9, (state.selected || variant == KinButtonVariant::kPrimary) ? QFont::DemiBold : QFont::Medium));
+  p.setPen(fg);
+  QFontMetrics fm(p.font());
+  p.drawText(rect.adjusted(6, 0, -6, 0), Qt::AlignCenter,
+             fm.elidedText(label, Qt::ElideRight, std::max(8, rect.width() - 12)));
+  p.restore();
+}
+
+void DrawKinInputShell(QPainter& p, const QRect& rect, bool focused,
+                       bool hovered, int radius) {
+  const auto& th = KinTheme::Current();
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  QRectF rf = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5);
+  QPainterPath path;
+  path.addRoundedRect(rf, radius, radius);
+  QColor fill = focused ? QColor(255, 255, 255, 22)
+                        : (hovered ? QColor(255, 255, 255, 16) : QColor(255, 255, 255, 11));
+  QColor border = focused ? QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 165)
+                          : (hovered ? QColor(255, 255, 255, 48) : QColor(255, 255, 255, 28));
+  p.fillPath(path, fill);
+  p.setBrush(Qt::NoBrush);
+  p.setPen(QPen(border, 1.0));
+  p.drawPath(path);
+  p.restore();
+}
+
+QPixmap CreateHorizontalMotionBlur(const QPixmap& src, int radius_px) {
+  if (src.isNull() || src.width() < 16 || src.height() < 16) return src;
+  const int sw = std::max(16, src.width() / 2);
+  const int sh = std::max(16, src.height() / 2);
+  QImage small = src.toImage()
+                     .scaled(sw, sh, Qt::IgnoreAspectRatio, Qt::FastTransformation)
+                     .convertToFormat(QImage::Format_RGB888);
+
+  std::vector<uint8_t> buf_a(static_cast<size_t>(sw * sh * 3));
+  std::vector<uint8_t> buf_b(static_cast<size_t>(sw * sh * 3));
+  for (int y = 0; y < sh; ++y) {
+    const uint8_t* line = small.constScanLine(y);
+    std::copy(line, line + sw * 3, buf_a.data() + y * sw * 3);
+  }
+
+  // 2-pass 1D horizontal box blur == smooth Gaussian directional streak along travel axis!
+  const int r = std::clamp(radius_px / 2, 2, 24);
+  BoxBlurRgbH(buf_a.data(), buf_b.data(), sw, sh, r);
+  BoxBlurRgbH(buf_b.data(), buf_a.data(), sw, sh, r);
+
+  QImage out(sw, sh, QImage::Format_RGB32);
+  for (int y = 0; y < sh; ++y) {
+    QRgb* dst = reinterpret_cast<QRgb*>(out.scanLine(y));
+    const uint8_t* row = buf_a.data() + y * sw * 3;
+    for (int x = 0; x < sw; ++x) {
+      dst[x] = qRgb(row[x * 3], row[x * 3 + 1], row[x * 3 + 2]);
+    }
+  }
+  return QPixmap::fromImage(out);
+}
+
+void DrawPlusIcon(QPainter& p, const QRectF& box, const QColor& col) {
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setPen(QPen(col, 1.5, Qt::SolidLine, Qt::RoundCap));
+  QPointF c = box.center();
+  qreal r = std::min(box.width(), box.height()) * 0.38;
+  p.drawLine(QPointF(c.x() - r, c.y()), QPointF(c.x() + r, c.y()));
+  p.drawLine(QPointF(c.x(), c.y() - r), QPointF(c.x(), c.y() + r));
+  p.restore();
+}
+
+void DrawCloseIcon(QPainter& p, const QRectF& box, const QColor& col) {
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setPen(QPen(col, 1.4, Qt::SolidLine, Qt::RoundCap));
+  QPointF c = box.center();
+  qreal r = std::min(box.width(), box.height()) * 0.34;
+  p.drawLine(QPointF(c.x() - r, c.y() - r), QPointF(c.x() + r, c.y() + r));
+  p.drawLine(QPointF(c.x() + r, c.y() - r), QPointF(c.x() - r, c.y() + r));
+  p.restore();
+}
+
 void DrawCheckIcon(QPainter& p, const QRectF& box, const QColor& col) {
   p.save();
   p.setPen(QPen(col, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -511,6 +712,18 @@ QString CleanLineEditStylesheet(bool focused) {
       "}")
       .arg(focused ? "rgba(255,255,255,0.09)" : "rgba(255,255,255,0.05)")
       .arg(focused ? "rgba(255,255,255,0.24)" : "rgba(255,255,255,0.10)");
+}
+
+QString TransparentLineEditStylesheet() {
+  return QStringLiteral(
+      "QLineEdit {"
+      "  background: transparent;"
+      "  color: #f4f6fa;"
+      "  border: none;"
+      "  padding: 4px 10px;"
+      "  selection-background-color: rgba(129,152,248,0.45);"
+      "  selection-color: #ffffff;"
+      "}");
 }
 
 QString FormatDomain(const std::string& url) {

@@ -23,6 +23,9 @@ enum class OverlayKind {
   kSpaceSwitcher,
   kKeybinds,
   kSettings,
+  kHistory,
+  kDownloads,
+  kOnboarding,
 };
 
 struct ModeOptions {

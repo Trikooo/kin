@@ -1,9 +1,12 @@
 #include "overlays.h"
 
 #include <QFontMetrics>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRadialGradient>
+#include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -63,10 +66,14 @@ HudLayer::HudLayer(QWidget* parent) : QWidget(parent) {
     update();
   });
 
-  load_fade_timer_.setSingleShot(true);
   connect(&load_fade_timer_, &QTimer::timeout, this, [this]() {
-    load_progress_ = 0;
-    update();
+    load_opacity_ = std::max(0.0, load_opacity_ - 0.10);
+    if (load_opacity_ <= 0.001) {
+      load_opacity_ = 0.0;
+      load_progress_ = 0;
+      load_fade_timer_.stop();
+    }
+    update(0, 0, width(), 18);
   });
 
   scroll_hold_timer_.setSingleShot(true);
@@ -80,7 +87,7 @@ HudLayer::HudLayer(QWidget* parent) : QWidget(parent) {
       scroll_opacity_ = 0.0;
       scroll_fade_timer_.stop();
     }
-    update();
+    update(std::max(0, width() - 18), 0, 18, height());
   });
 }
 
@@ -92,9 +99,17 @@ void HudLayer::SetMode(kin::InputMode mode) {
 
 void HudLayer::SetLoadProgress(int percent) {
   load_progress_ = std::clamp(percent, 0, 100);
-  if (load_progress_ >= 100) load_fade_timer_.start(220);
-  else load_fade_timer_.stop();
-  update();
+  if (load_progress_ <= 0) {
+    load_opacity_ = 0.0;
+    load_fade_timer_.stop();
+  } else if (load_progress_ >= 100) {
+    load_opacity_ = 1.0;
+    load_fade_timer_.start(18);
+  } else {
+    load_opacity_ = 1.0;
+    load_fade_timer_.stop();
+  }
+  update(0, 0, width(), 18);
 }
 
 void HudLayer::SetHoverUrl(const QString& url) {
@@ -108,16 +123,19 @@ void HudLayer::OnPageScrolled(qreal scroll_y, qreal content_h, qreal viewport_h)
   scroll_content_h_ = content_h;
   scroll_viewport_h_ = viewport_h;
   if (content_h <= viewport_h + 4.0) {
-    scroll_opacity_ = 0.0;
-    scroll_hold_timer_.stop();
-    scroll_fade_timer_.stop();
-    update();
+    if (scroll_opacity_ > 0.0) {
+      scroll_opacity_ = 0.0;
+      scroll_hold_timer_.stop();
+      scroll_fade_timer_.stop();
+      update(std::max(0, width() - 18), 0, 18, height());
+    }
     return;
   }
   scroll_fade_timer_.stop();
   scroll_opacity_ = 1.0;
   scroll_hold_timer_.start(650);
-  update();
+  // Dirty-rect repaint ONLY the 18px right-edge scrollbar strip (90x less overdraw over GPU WebEngine!)
+  update(std::max(0, width() - 18), 0, 18, height());
 }
 
 void HudLayer::SetPinnedUrlVisible(bool visible) {
@@ -131,17 +149,17 @@ void HudLayer::UpdateCurrentUrl(const QString& full_url, bool is_https) {
   if (pinned_url_visible_) update();
 }
 
-void HudLayer::ShowOriginToast(const QString& domain, bool is_https, uint64_t blocked_count) {
+void HudLayer::ShowOriginToast(const QString& domain, bool is_https, uint64_t /*blocked_count*/) {
   if (domain.isEmpty()) return;
   origin_https_ = is_https;
   origin_text_ = domain;
-  if (blocked_count > 0) origin_text_ += QString("  ·  %1 blocked").arg(blocked_count);
   origin_timer_.start(1800);
   update();
 }
 
-void HudLayer::ShowToast(const QString& message, int duration_ms) {
+void HudLayer::ShowToast(const QString& message, int duration_ms, bool show_check) {
   toast_text_ = message;
+  toast_show_check_ = show_check;
   toast_timer_.start(duration_ms);
   update();
 }
@@ -165,9 +183,42 @@ void HudLayer::paintEvent(QPaintEvent*) {
   QPainter p(this);
   p.setRenderHint(QPainter::Antialiasing, true);
 
-  if (load_progress_ > 0) {
-    int bar_w = std::max(24, (width() * load_progress_) / 100);
-    p.fillRect(QRectF(0, 0, bar_w, 2.0), th.accent);
+  // Ardia-style luminous top loading bar (4px vibrant gradient + 12px bloom + leading flare)
+  if (load_progress_ > 0 && load_opacity_ > 0.01) {
+    p.save();
+    p.setOpacity(load_opacity_);
+    const qreal frac = std::clamp(load_progress_ / 100.0, 0.04, 1.0);
+    const qreal bar_w = std::max<qreal>(36.0, width() * frac);
+
+    // Subtle dark backing track so the bar pops even over bright white pages
+    p.fillRect(QRectF(0, 0, width(), 3.5), QColor(0, 0, 0, 48));
+
+    // Soft downward luminous glow beneath the active bar
+    QLinearGradient glow(0, 3.5, 0, 16.0);
+    glow.setColorAt(0.0, QColor(129, 152, 248, 105));
+    glow.setColorAt(0.55, QColor(167, 139, 250, 36));
+    glow.setColorAt(1.0, QColor(167, 139, 250, 0));
+    p.fillRect(QRectF(0, 3.5, bar_w, 12.5), glow);
+
+    // Main 4px rounded gradient bar
+    QLinearGradient bar_grad(0, 0, bar_w, 0);
+    bar_grad.setColorAt(0.0, QColor(96, 165, 250));
+    bar_grad.setColorAt(0.55, th.accent);
+    bar_grad.setColorAt(0.90, th.accent_violet);
+    bar_grad.setColorAt(1.0, QColor(232, 240, 255));
+    QPainterPath bar_path;
+    bar_path.addRoundedRect(QRectF(-2.0, 0.0, bar_w + 2.0, 4.0), 2.0, 2.0);
+    p.fillPath(bar_path, bar_grad);
+
+    // Bright leading-edge flare
+    if (load_progress_ < 100) {
+      QRadialGradient flare(QPointF(bar_w, 2.0), 16.0);
+      flare.setColorAt(0.0, QColor(255, 255, 255, 210));
+      flare.setColorAt(0.4, QColor(167, 139, 250, 95));
+      flare.setColorAt(1.0, QColor(167, 139, 250, 0));
+      p.fillRect(QRectF(bar_w - 16.0, 0.0, 32.0, 14.0), flare);
+    }
+    p.restore();
   }
 
   // Auto-hiding macOS floating scrollbar pill
@@ -190,6 +241,7 @@ void HudLayer::paintEvent(QPaintEvent*) {
   }
 
   // 1. Toggleable COMPLETE Full URL pill up top (`u`) — NEVER truncated!
+  QRect url_pill_rect;
   if (pinned_url_visible_ && !pinned_full_url_.isEmpty()) {
     p.setFont(MonoFont(9, QFont::Medium));
     QFontMetrics fm(p.font());
@@ -203,42 +255,53 @@ void HudLayer::paintEvent(QPaintEvent*) {
     int w = std::min(max_w, text_bounds.width() + pad_x * 2 + dot_space + 6);
     int h = std::max(28, text_bounds.height() + pad_y * 2);
     QRect r((width() - w) / 2, 14, w, h);
+    url_pill_rect = r;
     DrawKinPanel(p, r, 12);
 
     p.setBrush(pinned_url_https_ ? th.accent_green : th.accent_amber);
     p.setPen(Qt::NoPen);
     p.drawEllipse(QPointF(r.left() + 14, r.top() + 14), 3.5, 3.5);
+    p.setBrush(Qt::NoBrush);
 
     p.setPen(th.text_primary);
     QRect tr = r.adjusted(pad_x + dot_space, pad_y, -pad_x, -pad_y);
     p.drawText(tr, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWrapAnywhere, pinned_full_url_);
   }
 
-  // 2. Arc-style Top-Right Floating Popup / Toast (never collides with top-center URL pill!)
+  // 2. Arc-style Top-Right Floating Popup / Toast (aligned on the same top line as URL pill!)
   const bool is_action_toast = !toast_text_.isEmpty();
   const QString popup_text = is_action_toast ? toast_text_ : origin_text_;
   if (!popup_text.isEmpty()) {
     p.setFont(UiFont(10, QFont::Medium));
     QFontMetrics fm(p.font());
+    const bool show_icon = is_action_toast ? toast_show_check_ : true;
     const int pad_x = 14;
-    const int icon_w = 20;
+    const int icon_w = show_icon ? 20 : 0;
     const int max_w = std::min(380, width() - 36);
-    int w = std::min(max_w, fm.horizontalAdvance(popup_text) + pad_x * 2 + icon_w);
-    int h = 36;
-    int top_y = pinned_url_visible_ ? 56 : 16;
-    QRect r(width() - w - 18, top_y, w, h);
+    int w = std::min(max_w, fm.horizontalAdvance(popup_text) + pad_x * 2 + icon_w + 10);
+    int h = 34;
+    int left_x = width() - w - 18;
+    int top_y = 14;
+    // Only drop below if a very long wrapped URL pill would physically overlap horizontally
+    if (!url_pill_rect.isNull() && left_x < url_pill_rect.right() + 12) {
+      top_y = url_pill_rect.bottom() + 10;
+    }
+    QRect r(left_x, top_y, w, h);
     DrawKinPanel(p, r, 11);
 
-    if (is_action_toast) {
-      DrawCheckIcon(p, QRectF(r.left() + 12, r.center().y() - 7, 14, 14), th.accent_green);
-    } else {
-      p.setBrush(origin_https_ ? th.accent_green : th.accent_amber);
-      p.setPen(Qt::NoPen);
-      p.drawEllipse(QPointF(r.left() + 18, r.center().y()), 3.8, 3.8);
+    if (show_icon) {
+      if (is_action_toast) {
+        DrawCheckIcon(p, QRectF(r.left() + 12, r.center().y() - 7, 14, 14), th.accent_green);
+      } else {
+        p.setBrush(origin_https_ ? th.accent_green : th.accent_amber);
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(r.left() + 18, r.center().y()), 3.8, 3.8);
+        p.setBrush(Qt::NoBrush);
+      }
     }
 
     p.setPen(th.text_primary);
-    QRect tr = r.adjusted(pad_x + icon_w - 2, 0, -pad_x, 0);
+    QRect tr = r.adjusted(pad_x + (show_icon ? (icon_w - 2) : 0), 0, -pad_x, 0);
     p.drawText(tr, Qt::AlignVCenter | Qt::AlignLeft, fm.elidedText(popup_text, Qt::ElideRight, tr.width()));
   }
 
@@ -257,12 +320,14 @@ void HudLayer::paintEvent(QPaintEvent*) {
     p.fillPath(path, th.surface_bg);
     QColor border = accent;
     border.setAlpha(130);
+    p.setBrush(Qt::NoBrush);
     p.setPen(QPen(border, 1.0));
     p.drawPath(path);
 
     p.setBrush(accent);
     p.setPen(Qt::NoPen);
     p.drawEllipse(QPointF(r.left() + 12, r.center().y()), 3.2, 3.2);
+    p.setBrush(Qt::NoBrush);
     p.setPen(accent);
     p.drawText(r.adjusted(20, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, label);
   }
@@ -279,6 +344,7 @@ void HudLayer::paintEvent(QPaintEvent*) {
     QPainterPath path;
     path.addRoundedRect(r, 7, 7);
     p.fillPath(path, th.surface_bg);
+    p.setBrush(Qt::NoBrush);
     p.setPen(QPen(th.specular_mid, 1.0));
     p.drawPath(path);
     p.setPen(th.text_secondary);
@@ -313,42 +379,106 @@ void HudLayer::paintEvent(QPaintEvent*) {
 }
 
 // ============================================================================
-// TabSwitcherOverlay (`b`) — Centered Tall Zen/Arc Floating Sidebar (No URL bar!)
+// TabSwitcherOverlay (`b`) — Centered Tall Zen/Arc Floating Panel
 // ============================================================================
 
 TabSwitcherOverlay::TabSwitcherOverlay(QWidget* parent) : QWidget(parent) {
   setAttribute(Qt::WA_TranslucentBackground, true);
+  setMouseTracking(true);
+
   search_input_ = new QLineEdit(this);
   search_input_->setFont(UiFont(10, QFont::Normal));
   search_input_->setPlaceholderText("Search tabs  (s)");
-  search_input_->setStyleSheet(CleanLineEditStylesheet(false));
+  search_input_->setStyleSheet(TransparentLineEditStylesheet());
   search_input_->setFocusPolicy(Qt::ClickFocus);
 
   connect(search_input_, &QLineEdit::textChanged, this, [this]() {
+    scroll_offset_ = 0;
     if (on_search_changed) on_search_changed();
   });
+
+  space_name_input_ = new QLineEdit(this);
+  space_name_input_->setFont(UiFont(10, QFont::Normal));
+  space_name_input_->setPlaceholderText("New space name…  (Enter)");
+  space_name_input_->setStyleSheet(TransparentLineEditStylesheet());
+  space_name_input_->hide();
+
+  connect(space_name_input_, &QLineEdit::returnPressed, this, [this]() {
+    QString name = space_name_input_->text().trimmed();
+    creating_space_ = false;
+    space_name_input_->hide();
+    space_name_input_->clear();
+    if (!name.isEmpty() && on_create_space) {
+      on_create_space(name);
+    }
+    update(ComputeLayout().panel.adjusted(-8, -8, 8, 8));
+  });
+}
+
+void TabSwitcherOverlay::CancelCreateSpace() {
+  if (!creating_space_) return;
+  creating_space_ = false;
+  space_name_input_->hide();
+  space_name_input_->clear();
+  update(ComputeLayout().panel.adjusted(-8, -8, 8, 8));
+}
+
+const QPixmap& TabSwitcherOverlay::GetCachedPanelBackground(const QRect& panel) {
+  const qint64 bkey = CurrentVibrancyBackdrop().cacheKey();
+  const QString& tid = KinTheme::Current().id;
+  const qreal dpr = std::max<qreal>(1.0, devicePixelRatioF());
+  const QSize expected_px(static_cast<int>(std::ceil((panel.width() + 112) * dpr)),
+                          static_cast<int>(std::ceil((panel.height() + 112) * dpr)));
+  if (!panel_cache_.isNull() && panel_cache_.size() == expected_px &&
+      panel_cache_size_ == panel.size() &&
+      panel_cache_backdrop_key_ == bkey && panel_cache_theme_ == tid) {
+    return panel_cache_;
+  }
+  const int pad = 56;
+  QPixmap pm(expected_px);
+  pm.setDevicePixelRatio(dpr);
+  pm.fill(Qt::transparent);
+  {
+    QPainter cp(&pm);
+    cp.setRenderHint(QPainter::Antialiasing, true);
+    DrawKinPanel(cp, QRect(pad, pad, panel.width(), panel.height()),
+                 KinTheme::Current().panel_radius, size(), panel.topLeft());
+  }
+  panel_cache_ = std::move(pm);
+  panel_cache_size_ = panel.size();
+  panel_cache_backdrop_key_ = bkey;
+  panel_cache_theme_ = tid;
+  return panel_cache_;
 }
 
 TabSwitcherOverlay::GeometryCache TabSwitcherOverlay::ComputeLayout() const {
   GeometryCache g;
-  int w = std::min(344, width() - 48);
+  int w = std::min(352, width() - 48);
   int pad_v = 44;
   int h = std::max(420, height() - pad_v * 2);
   g.panel = QRect((width() - w) / 2, CenteredTopY(height(), h), w, h);
 
   int x = g.panel.left() + 14;
   int inner_w = g.panel.width() - 28;
-  int y = g.panel.top() + 14;
+  int y = g.panel.top() + 12;
 
-  // 1. Search box at top (replaces Zen's URL bar)
-  g.search_box = QRect(x, y, inner_w, 34);
-  y += 44;
+  // 1. Topmost: Workspace / Space Name + "Clear" button
+  g.space_header = QRect(x, y, inner_w, 26);
+  g.clear_btn = QRect(g.space_header.right() - 48, y + 1, 48, 24);
+  y += 32;
 
-  // 2. Essentials Grid (Zen/Arc rounded icon tiles, supports drag-and-drop!)
+  // 2. Search box + squared "+" New Tab button right next to it
+  const int btn_sz = 34;
+  const int gap_x = 8;
+  g.search_box = QRect(x, y, inner_w - btn_sz - gap_x, btn_sz);
+  g.new_tab_btn = QRect(g.search_box.right() + gap_x, y, btn_sz, btn_sz);
+  y += btn_sz + 10;
+
+  // 3. Essentials Grid (tightly above regular tabs)
   int ess_count = static_cast<int>(essentials_.size());
   int cols = (ess_count <= 2) ? 2 : 3;
   int rows = std::max(1, (ess_count + cols - 1) / cols);
-  int tile_h = 46;
+  int tile_h = 44;
   int gap = 8;
   int ess_h = rows * tile_h + (rows - 1) * gap;
   g.essentials_area = QRect(x, y, inner_w, ess_h);
@@ -361,38 +491,35 @@ TabSwitcherOverlay::GeometryCache TabSwitcherOverlay::ComputeLayout() const {
       g.essential_rects.push_back(QRect(x + c * (tile_w + gap), y + r * (tile_h + gap), tile_w, tile_h));
     }
   }
-  y += ess_h + 14;
+  y += ess_h + 10;
 
-  // 3. Space Header + "Clear" button
-  g.space_header = QRect(x, y, inner_w, 26);
-  g.clear_btn = QRect(g.space_header.right() - 46, y, 46, 26);
-  y += 34;
-
-  // 4. "+ New Tab" row
-  g.new_tab_row = QRect(x - 4, y, inner_w + 8, 36);
-  y += 42;
-
-  // 5. Footer Spaces bar at bottom
+  // 4. Footer Spaces bar at bottom
   g.footer_area = QRect(g.panel.left(), g.panel.bottom() - 44, g.panel.width(), 44);
-  g.new_space_btn = QRect(g.footer_area.right() - 42, g.footer_area.top() + 8, 28, 28);
+  g.new_space_btn = QRect(g.footer_area.right() - 40, g.footer_area.top() + 8, 28, 28);
+  g.space_prompt_box = QRect(x, g.footer_area.top() - 42, inner_w, 34);
 
-  // 6. Regular Tab List area
-  g.list_area = QRect(x - 4, y, inner_w + 8, std::max(40, g.footer_area.top() - y - 8));
-  int row_h = 40;
+  // 5. Regular Tab List area (tightly below Essentials)
+  int list_bottom = creating_space_ ? (g.space_prompt_box.top() - 8) : (g.footer_area.top() - 8);
+  g.list_area = QRect(x - 4, y + 6, inner_w + 8, std::max(40, list_bottom - (y + 6)));
+  const int row_h = 38;
+  g.visible_rows = std::max(1, g.list_area.height() / row_h);
   int ty = g.list_area.top();
-  for (size_t i = 0; i < regular_tabs_.size(); ++i) {
-    if (ty + row_h > g.list_area.bottom() + 4) break;
-    g.tab_rects.push_back(QRect(g.list_area.left(), ty, g.list_area.width(), row_h - 4));
+  for (int v = 0; v < g.visible_rows; ++v) {
+    int idx = scroll_offset_ + v;
+    if (idx < 0 || idx >= static_cast<int>(regular_tabs_.size())) break;
+    QRect row(g.list_area.left(), ty, g.list_area.width(), row_h - 4);
+    g.tab_rects.push_back(row);
+    g.close_btn_rects.push_back(QRect(row.right() - 26, row.center().y() - 10, 20, 20));
     ty += row_h;
   }
 
   // Space indicator pills centered in footer
   int sp_n = static_cast<int>(spaces_.size());
   if (sp_n > 0) {
-    int pill_w = 64;
-    int sp_gap = 8;
+    int pill_w = std::min(68, std::max(44, (g.footer_area.width() - 72) / sp_n - 6));
+    int sp_gap = 6;
     int total_w = sp_n * pill_w + (sp_n - 1) * sp_gap;
-    int sx = g.footer_area.center().x() - total_w / 2;
+    int sx = g.footer_area.left() + 14 + std::max(0, (g.footer_area.width() - 62 - total_w) / 2);
     for (int i = 0; i < sp_n; ++i) {
       g.space_dot_rects.push_back(QRect(sx + i * (pill_w + sp_gap), g.footer_area.top() + 10, pill_w, 24));
     }
@@ -400,9 +527,27 @@ TabSwitcherOverlay::GeometryCache TabSwitcherOverlay::ComputeLayout() const {
   return g;
 }
 
-void TabSwitcherOverlay::LayoutSearchInput() {
+void TabSwitcherOverlay::LayoutInputs() {
   auto g = ComputeLayout();
   search_input_->setGeometry(g.search_box);
+  space_name_input_->setGeometry(g.space_prompt_box);
+}
+
+void TabSwitcherOverlay::EnsureSelectionVisible() {
+  auto g = ComputeLayout();
+  int ess_n = static_cast<int>(essentials_.size());
+  int reg_n = static_cast<int>(regular_tabs_.size());
+  int max_off = std::max(0, reg_n - g.visible_rows);
+  scroll_offset_ = std::clamp(scroll_offset_, 0, max_off);
+  if (selected_index_ >= ess_n) {
+    int reg_idx = selected_index_ - ess_n;
+    if (reg_idx < scroll_offset_) {
+      scroll_offset_ = reg_idx;
+    } else if (reg_idx >= scroll_offset_ + g.visible_rows) {
+      scroll_offset_ = reg_idx - g.visible_rows + 1;
+    }
+    scroll_offset_ = std::clamp(scroll_offset_, 0, max_off);
+  }
 }
 
 void TabSwitcherOverlay::Open(const kin::TabSpaceModel& model, const TabVisualMap& visuals,
@@ -410,13 +555,24 @@ void TabSwitcherOverlay::Open(const kin::TabSpaceModel& model, const TabVisualMa
   search_input_->blockSignals(true);
   search_input_->clear();
   search_input_->blockSignals(false);
+  creating_space_ = false;
+  space_name_input_->hide();
+  space_name_input_->clear();
   press_active_ = false;
   dragging_ = false;
+  hovered_tab_index_ = -1;
+  hovered_close_index_ = -1;
+  hovered_essential_index_ = -1;
+  hovered_space_index_ = -1;
+  hovered_new_tab_ = false;
+  hovered_clear_ = false;
+  hovered_new_space_ = false;
+  scroll_offset_ = 0;
   SetSearchActive(focus_search);
   Refresh(model, visuals, blocked_total);
   show();
   raise();
-  LayoutSearchInput();
+  LayoutInputs();
 }
 
 void TabSwitcherOverlay::Refresh(const kin::TabSpaceModel& model, const TabVisualMap& visuals,
@@ -424,6 +580,7 @@ void TabSwitcherOverlay::Refresh(const kin::TabSpaceModel& model, const TabVisua
   visuals_ = &visuals;
   blocked_total_ = blocked_total;
   spaces_ = model.spaces();
+  groups_ = model.GroupsInActiveSpace();
   const auto* sp = model.ActiveSpace();
   space_name_ = sp ? QString::fromStdString(sp->name) : "Primary";
   active_space_id_ = sp ? sp->id : 0;
@@ -446,7 +603,6 @@ void TabSwitcherOverlay::Refresh(const kin::TabSpaceModel& model, const TabVisua
   } else if (selected_index_ >= total) {
     selected_index_ = total - 1;
   } else if (q.empty()) {
-    // Sync selection to active tab
     for (size_t i = 0; i < essentials_.size(); ++i) {
       if (essentials_[i].id == active_tab_id_) selected_index_ = static_cast<int>(i);
     }
@@ -456,13 +612,13 @@ void TabSwitcherOverlay::Refresh(const kin::TabSpaceModel& model, const TabVisua
       }
     }
   }
-  LayoutSearchInput();
+  EnsureSelectionVisible();
+  LayoutInputs();
   update();
 }
 
 void TabSwitcherOverlay::SetSearchActive(bool active) {
   search_active_ = active;
-  search_input_->setStyleSheet(CleanLineEditStylesheet(active));
   if (active) {
     search_input_->setFocusPolicy(Qt::StrongFocus);
     search_input_->setFocus();
@@ -470,7 +626,7 @@ void TabSwitcherOverlay::SetSearchActive(bool active) {
     search_input_->clearFocus();
     search_input_->setFocusPolicy(Qt::ClickFocus);
   }
-  update();
+  update(ComputeLayout().panel.adjusted(-8, -8, 8, 8));
 }
 
 void TabSwitcherOverlay::MoveSelection(int delta) {
@@ -478,7 +634,8 @@ void TabSwitcherOverlay::MoveSelection(int delta) {
   if (total <= 0) return;
   selected_index_ = (selected_index_ + delta) % total;
   if (selected_index_ < 0) selected_index_ += total;
-  update();
+  EnsureSelectionVisible();
+  update(ComputeLayout().panel.adjusted(-8, -8, 8, 8));
 }
 
 uint64_t TabSwitcherOverlay::SelectedTabId() const {
@@ -495,7 +652,39 @@ QString TabSwitcherOverlay::SearchQuery() const {
 }
 
 void TabSwitcherOverlay::resizeEvent(QResizeEvent*) {
-  LayoutSearchInput();
+  LayoutInputs();
+}
+
+void TabSwitcherOverlay::leaveEvent(QEvent*) {
+  if (!dragging_) {
+    hovered_tab_index_ = -1;
+    hovered_close_index_ = -1;
+    hovered_essential_index_ = -1;
+    hovered_space_index_ = -1;
+    hovered_new_tab_ = false;
+    hovered_clear_ = false;
+    hovered_new_space_ = false;
+    update(ComputeLayout().panel.adjusted(-8, -8, 8, 8));
+  }
+}
+
+void TabSwitcherOverlay::wheelEvent(QWheelEvent* event) {
+  auto g = ComputeLayout();
+  if (!g.panel.contains(event->position().toPoint())) {
+    event->ignore();
+    return;
+  }
+  int reg_n = static_cast<int>(regular_tabs_.size());
+  int max_off = std::max(0, reg_n - g.visible_rows);
+  if (max_off > 0) {
+    int delta = event->angleDelta().y() > 0 ? -1 : +1;
+    int next = std::clamp(scroll_offset_ + delta, 0, max_off);
+    if (next != scroll_offset_) {
+      scroll_offset_ = next;
+      update(g.panel.adjusted(-8, -8, 8, 8));
+    }
+  }
+  event->accept();
 }
 
 void TabSwitcherOverlay::mousePressEvent(QMouseEvent* event) {
@@ -506,16 +695,29 @@ void TabSwitcherOverlay::mousePressEvent(QMouseEvent* event) {
     return;
   }
 
+  if (creating_space_ && !g.space_prompt_box.contains(pt)) {
+    CancelCreateSpace();
+  }
+
   if (g.clear_btn.contains(pt)) {
     if (on_clear_tabs) on_clear_tabs();
     return;
   }
-  if (g.new_tab_row.contains(pt)) {
+  if (g.new_tab_btn.contains(pt)) {
     if (on_new_tab) on_new_tab();
     return;
   }
   if (g.new_space_btn.contains(pt)) {
-    if (on_create_space) on_create_space();
+    creating_space_ = !creating_space_;
+    if (creating_space_) {
+      LayoutInputs();
+      space_name_input_->clear();
+      space_name_input_->show();
+      space_name_input_->setFocus(Qt::ActiveWindowFocusReason);
+    } else {
+      space_name_input_->hide();
+    }
+    update(g.panel.adjusted(-8, -8, 8, 8));
     return;
   }
   for (size_t i = 0; i < g.space_dot_rects.size(); ++i) {
@@ -525,7 +727,16 @@ void TabSwitcherOverlay::mousePressEvent(QMouseEvent* event) {
     }
   }
 
-  // Check press on an Essential tile or regular tab row (enables drag-and-drop!)
+  // Inline hover close button (`×`) on regular tab rows
+  for (size_t v = 0; v < g.close_btn_rects.size(); ++v) {
+    int idx = scroll_offset_ + static_cast<int>(v);
+    if (idx < static_cast<int>(regular_tabs_.size()) && g.close_btn_rects[v].contains(pt)) {
+      if (on_close_tab) on_close_tab(regular_tabs_[idx].id);
+      return;
+    }
+  }
+
+  // Press on an Essential tile or regular tab row (enables drag-and-drop!)
   for (size_t i = 0; i < g.essential_rects.size() && i < essentials_.size(); ++i) {
     if (g.essential_rects[i].contains(pt)) {
       press_active_ = true;
@@ -537,12 +748,13 @@ void TabSwitcherOverlay::mousePressEvent(QMouseEvent* event) {
       return;
     }
   }
-  for (size_t i = 0; i < g.tab_rects.size() && i < regular_tabs_.size(); ++i) {
-    if (g.tab_rects[i].contains(pt)) {
+  for (size_t v = 0; v < g.tab_rects.size(); ++v) {
+    int idx = scroll_offset_ + static_cast<int>(v);
+    if (idx < static_cast<int>(regular_tabs_.size()) && g.tab_rects[v].contains(pt)) {
       press_active_ = true;
       dragging_ = false;
-      drag_tab_id_ = regular_tabs_[i].id;
-      drag_tab_title_ = QString::fromStdString(regular_tabs_[i].title);
+      drag_tab_id_ = regular_tabs_[idx].id;
+      drag_tab_title_ = QString::fromStdString(regular_tabs_[idx].title);
       press_pos_ = pt;
       drag_pos_ = pt;
       return;
@@ -551,22 +763,77 @@ void TabSwitcherOverlay::mousePressEvent(QMouseEvent* event) {
 }
 
 void TabSwitcherOverlay::mouseMoveEvent(QMouseEvent* event) {
-  if (!press_active_) return;
-  drag_pos_ = event->pos();
-  if (!dragging_ && (drag_pos_ - press_pos_).manhattanLength() > 7) {
+  auto g = ComputeLayout();
+  QPoint pt = event->pos();
+
+  if (!press_active_) {
+    int new_tab = -1;
+    int new_close = -1;
+    int new_ess = -1;
+    int new_space = -1;
+    bool new_nt = g.new_tab_btn.contains(pt);
+    bool new_clr = g.clear_btn.contains(pt);
+    bool new_ns = g.new_space_btn.contains(pt);
+
+    for (size_t i = 0; i < g.essential_rects.size() && i < essentials_.size(); ++i) {
+      if (g.essential_rects[i].contains(pt)) {
+        new_ess = static_cast<int>(i);
+        break;
+      }
+    }
+    for (size_t v = 0; v < g.tab_rects.size(); ++v) {
+      int idx = scroll_offset_ + static_cast<int>(v);
+      if (idx < static_cast<int>(regular_tabs_.size()) && g.tab_rects[v].contains(pt)) {
+        new_tab = idx;
+        if (g.close_btn_rects[v].contains(pt)) new_close = idx;
+        break;
+      }
+    }
+    for (size_t i = 0; i < g.space_dot_rects.size(); ++i) {
+      if (g.space_dot_rects[i].contains(pt)) {
+        new_space = static_cast<int>(i);
+        break;
+      }
+    }
+
+    if (new_tab != hovered_tab_index_ || new_close != hovered_close_index_ ||
+        new_ess != hovered_essential_index_ || new_space != hovered_space_index_ ||
+        new_nt != hovered_new_tab_ || new_clr != hovered_clear_ || new_ns != hovered_new_space_) {
+      hovered_tab_index_ = new_tab;
+      hovered_close_index_ = new_close;
+      hovered_essential_index_ = new_ess;
+      hovered_space_index_ = new_space;
+      hovered_new_tab_ = new_nt;
+      hovered_clear_ = new_clr;
+      hovered_new_space_ = new_ns;
+      const bool hand = (new_tab >= 0 || new_ess >= 0 || new_space >= 0 || new_nt || new_clr || new_ns);
+      setCursor(hand ? Qt::PointingHandCursor : Qt::ArrowCursor);
+      update(g.panel.adjusted(-4, -4, 4, 4));
+    }
+    return;
+  }
+
+  drag_pos_ = pt;
+  if (!dragging_ && (drag_pos_ - press_pos_).manhattanLength() > 6) {
     dragging_ = true;
+    setCursor(Qt::ClosedHandCursor);
   }
   if (!dragging_) return;
 
-  auto g = ComputeLayout();
   drop_over_essentials_ = g.essentials_area.adjusted(-6, -6, 6, 8).contains(drag_pos_);
   drop_list_index_ = -1;
   if (!drop_over_essentials_ && g.list_area.adjusted(-6, -12, 6, 12).contains(drag_pos_)) {
     int rel_y = drag_pos_.y() - g.list_area.top();
-    int idx = std::clamp((rel_y + 20) / 40, 0, static_cast<int>(regular_tabs_.size()));
-    drop_list_index_ = idx;
+    int vis_idx = std::clamp((rel_y + 19) / 38, 0, static_cast<int>(g.tab_rects.size()));
+    drop_list_index_ = std::clamp(scroll_offset_ + vis_idx, 0, static_cast<int>(regular_tabs_.size()));
   }
-  update();
+
+  // Dirty-rect repaint ONLY the panel + old/new drag ghost bounds (60-120fps, zero full-window overdraw!)
+  QRect ghost(drag_pos_.x() - 126, drag_pos_.y() - 22, 252, 44);
+  QRect dirty = g.panel.adjusted(-8, -8, 8, 8).united(ghost.adjusted(-12, -12, 12, 12));
+  if (!last_drag_ghost_rect_.isNull()) dirty = dirty.united(last_drag_ghost_rect_.adjusted(-12, -12, 12, 12));
+  last_drag_ghost_rect_ = ghost;
+  update(dirty);
 }
 
 void TabSwitcherOverlay::mouseReleaseEvent(QMouseEvent*) {
@@ -580,7 +847,13 @@ void TabSwitcherOverlay::mouseReleaseEvent(QMouseEvent*) {
   dragging_ = false;
   drop_over_essentials_ = false;
   drop_list_index_ = -1;
-  update();
+  setCursor(Qt::ArrowCursor);
+
+  auto g = ComputeLayout();
+  QRect dirty = g.panel.adjusted(-8, -8, 8, 8);
+  if (!last_drag_ghost_rect_.isNull()) dirty = dirty.united(last_drag_ghost_rect_.adjusted(-12, -12, 12, 12));
+  last_drag_ghost_rect_ = QRect();
+  update(dirty);
 
   if (!was_dragging) {
     if (on_activate_tab && tid != 0) on_activate_tab(tid);
@@ -600,29 +873,49 @@ void TabSwitcherOverlay::paintEvent(QPaintEvent*) {
   p.setRenderHint(QPainter::Antialiasing, true);
 
   auto g = ComputeLayout();
-  DrawKinPanel(p, g.panel, th.panel_radius);
+  // Blit pre-rendered glass shell + 56px Gaussian shadow (1 blit instead of re-blurring on every drag pixel!)
+  p.drawPixmap(g.panel.left() - 56, g.panel.top() - 56, GetCachedPanelBackground(g.panel));
 
-  // 1. Essentials Grid (Zen/Arc top rounded tiles)
+  // 1. Topmost: Space Header + "Clear" (Ghost button)
+  p.setBrush(th.accent);
+  p.setPen(Qt::NoPen);
+  p.drawEllipse(QPointF(g.space_header.left() + 6, g.space_header.center().y()), 4.2, 4.2);
+  p.setBrush(Qt::NoBrush);
+  p.setFont(UiFont(11, QFont::DemiBold));
+  p.setPen(th.text_primary);
+  p.drawText(g.space_header.adjusted(18, 0, -54, 0), Qt::AlignVCenter | Qt::AlignLeft, space_name_);
+
+  DrawKinButton(p, g.clear_btn, "Clear", KinButtonVariant::kGhost, {hovered_clear_, false, false}, 6);
+
+  // 2. Crisp HiDPI Search Input Shell + Squared Outline "+" New Tab button (unified icon_sm)
+  DrawKinInputShell(p, g.search_box, search_active_ || search_input_->hasFocus(), false, 9);
+  {
+    QColor fg;
+    DrawKinButtonShell(p, g.new_tab_btn, KinButtonVariant::kOutline, {hovered_new_tab_, false, false}, 9, &fg);
+    DrawPlusIcon(p, CenteredIconBox(g.new_tab_btn, th.icon_sm), fg);
+  }
+
+  // 3. Essentials Grid (Zen/Arc top rounded tiles)
   if (essentials_.empty()) {
     QPainterPath zone;
     zone.addRoundedRect(g.essentials_area, th.card_radius, th.card_radius);
     p.fillPath(zone, drop_over_essentials_
-                         ? QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 40)
+                         ? QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 44)
                          : QColor(255, 255, 255, 10));
     QPen dash_pen(drop_over_essentials_ ? th.accent : QColor(255, 255, 255, 28),
-                  drop_over_essentials_ ? 1.5 : 1.0, Qt::DashLine);
+                  drop_over_essentials_ ? 1.6 : 1.0, Qt::DashLine);
     p.setPen(dash_pen);
     p.drawPath(zone);
     p.setFont(UiFont(9, QFont::Normal));
     p.setPen(drop_over_essentials_ ? th.text_primary : th.text_muted);
     p.drawText(g.essentials_area, Qt::AlignCenter,
-               drop_over_essentials_ ? "Drop to pin as Essential" : "Drag tabs here for Essentials  (or press e)");
+               drop_over_essentials_ ? "Drop to pin as Essential" : "Drag tabs here for Essentials  (e)");
   } else {
     if (drop_over_essentials_) {
       QPainterPath glow;
       glow.addRoundedRect(g.essentials_area.adjusted(-4, -4, 4, 4), th.card_radius + 3, th.card_radius + 3);
       p.setPen(QPen(th.accent, 1.8));
-      p.setBrush(QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 22));
+      p.setBrush(QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 26));
       p.drawPath(glow);
     }
     for (size_t i = 0; i < g.essential_rects.size() && i < essentials_.size(); ++i) {
@@ -630,11 +923,13 @@ void TabSwitcherOverlay::paintEvent(QPaintEvent*) {
       const QRect& tr = g.essential_rects[i];
       bool sel = (static_cast<int>(i) == selected_index_);
       bool active = (tab.id == active_tab_id_);
+      bool hov = (static_cast<int>(i) == hovered_essential_index_);
       QPainterPath tp;
       tp.addRoundedRect(tr, th.card_radius, th.card_radius);
-      p.fillPath(tp, (sel || active) ? QColor(255, 255, 255, 34) : th.surface_card);
-      if (sel || active) {
-        p.setPen(QPen(sel ? th.accent : QColor(255, 255, 255, 45), sel ? 1.5 : 1.0));
+      p.fillPath(tp, (sel || active) ? QColor(255, 255, 255, 36)
+                                     : (hov ? QColor(255, 255, 255, 26) : th.surface_card));
+      if (sel || active || hov) {
+        p.setPen(QPen(sel ? th.accent : QColor(255, 255, 255, hov ? 54 : 42), sel ? 1.5 : 1.0));
         p.drawPath(tp);
       }
       QPixmap fav = LookupFavicon(visuals_, tab.id);
@@ -643,108 +938,149 @@ void TabSwitcherOverlay::paintEvent(QPaintEvent*) {
     }
   }
 
-  // 2. Space Header + "Clear"
-  p.setBrush(th.accent);
-  p.setPen(Qt::NoPen);
-  p.drawEllipse(QPointF(g.space_header.left() + 6, g.space_header.center().y()), 4.0, 4.0);
-  p.setFont(UiFont(10, QFont::DemiBold));
-  p.setPen(th.text_primary);
-  p.drawText(g.space_header.adjusted(18, 0, -52, 0), Qt::AlignVCenter | Qt::AlignLeft, space_name_);
-
-  p.setFont(UiFont(9, QFont::Normal));
-  p.setPen(th.text_muted);
-  p.drawText(g.clear_btn, Qt::AlignVCenter | Qt::AlignRight, "Clear");
-
-  // Hairline divider
+  // Tight subtle divider between Essentials and Regular Tabs
   p.setPen(QPen(th.divider, 1.0));
-  p.drawLine(g.space_header.left(), g.space_header.bottom() + 4,
-             g.space_header.right(), g.space_header.bottom() + 4);
+  p.drawLine(g.essentials_area.left(), g.essentials_area.bottom() + 9,
+             g.essentials_area.right(), g.essentials_area.bottom() + 9);
 
-  // 3. "+ New Tab" row
-  p.setFont(UiFont(12, QFont::Normal));
-  p.setPen(th.text_secondary);
-  p.drawText(QRect(g.new_tab_row.left() + 10, g.new_tab_row.top(), 18, g.new_tab_row.height()),
-             Qt::AlignCenter, "+");
-  p.setFont(UiFont(10, QFont::Normal));
-  p.setPen(th.text_secondary);
-  p.drawText(g.new_tab_row.adjusted(36, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft, "New Tab");
-
-  // 4. Regular Tabs List (Zen-style rounded pills + favicons)
+  // 4. Regular Tabs List (close below Essentials, with hover highlight + hover `×` close button)
   int ess_n = static_cast<int>(essentials_.size());
-  for (size_t i = 0; i < g.tab_rects.size() && i < regular_tabs_.size(); ++i) {
-    const auto& tab = regular_tabs_[i];
-    const QRect& row = g.tab_rects[i];
-    bool sel = (ess_n + static_cast<int>(i) == selected_index_);
+  for (size_t v = 0; v < g.tab_rects.size(); ++v) {
+    int idx = scroll_offset_ + static_cast<int>(v);
+    if (idx < 0 || idx >= static_cast<int>(regular_tabs_.size())) break;
+    const auto& tab = regular_tabs_[idx];
+    const QRect& row = g.tab_rects[v];
+    bool sel = (ess_n + idx == selected_index_);
     bool active = (tab.id == active_tab_id_);
+    bool hov = (!dragging_ && idx == hovered_tab_index_);
     bool being_dragged = (dragging_ && drag_tab_id_ == tab.id);
 
-    if (sel || active) {
+    if (being_dragged) {
       QPainterPath rp;
       rp.addRoundedRect(row, th.row_radius, th.row_radius);
-      p.fillPath(rp, sel ? th.selection_fill : QColor(255, 255, 255, 16));
+      p.fillPath(rp, QColor(255, 255, 255, 8));
+      p.setPen(QPen(QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 110), 1.0, Qt::DashLine));
+      p.drawPath(rp);
+    } else if (sel || active || hov) {
+      QPainterPath rp;
+      rp.addRoundedRect(row, th.row_radius, th.row_radius);
+      QColor fill = sel ? th.selection_fill
+                        : (hov ? QColor(255, 255, 255, 22) : QColor(255, 255, 255, 14));
+      p.fillPath(rp, fill);
     }
 
     p.save();
-    if (being_dragged) p.setOpacity(0.35);
+    if (being_dragged) p.setOpacity(0.28);
     QPixmap fav = LookupFavicon(visuals_, tab.id);
     DrawFaviconOrFallback(p, QRectF(row.left() + 10, row.center().y() - 8, 16, 16),
-                          fav, sel ? th.text_primary : th.text_secondary);
+                          fav, (sel || hov) ? th.text_primary : th.text_secondary);
 
     QString title = QString::fromStdString(tab.title.empty() ? tab.url : tab.title);
+    int right_pad = hov ? 32 : 12;
+
+    if (!hov && tab.group_id != 0) {
+      for (const auto& grp : groups_) {
+        if (grp.id == tab.group_id) {
+          QColor gc(QString::fromStdString(grp.color));
+          if (!gc.isValid()) gc = th.accent;
+          QString gname = QString::fromStdString(grp.name);
+          p.setFont(MonoFont(7, QFont::Medium));
+          QFontMetrics gfm(p.font());
+          int gw = gfm.horizontalAdvance(gname) + 12;
+          QRect gr(row.right() - gw - 8, row.center().y() - 9, gw, 18);
+          QPainterPath gp;
+          gp.addRoundedRect(gr, 5, 5);
+          QColor gfill = gc;
+          gfill.setAlpha(38);
+          p.fillPath(gp, gfill);
+          p.setPen(gc);
+          p.drawText(gr, Qt::AlignCenter, gname);
+          right_pad = gw + 16;
+          break;
+        }
+      }
+    }
+
     p.setFont(UiFont(10, (sel || active) ? QFont::Medium : QFont::Normal));
     QFontMetrics fm(p.font());
-    p.setPen((sel || active) ? th.text_primary : QColor(208, 214, 226));
-    p.drawText(row.adjusted(36, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft,
-               fm.elidedText(title, Qt::ElideRight, row.width() - 48));
+    p.setPen((sel || active || hov) ? th.text_primary : QColor(208, 214, 226));
+    p.drawText(row.adjusted(34, 0, -right_pad, 0), Qt::AlignVCenter | Qt::AlignLeft,
+               fm.elidedText(title, Qt::ElideRight, row.width() - 34 - right_pad));
     p.restore();
+
+    // Hover `×` close button (Danger variant, unified icon_xs)
+    if (hov) {
+      const QRect& cr = g.close_btn_rects[v];
+      bool close_hov = (idx == hovered_close_index_);
+      QColor fg;
+      DrawKinButtonShell(p, cr, KinButtonVariant::kDanger, {close_hov, false, false}, 5, &fg);
+      DrawCloseIcon(p, CenteredIconBox(cr, th.icon_xs), fg);
+    }
   }
 
-  // Horizontal drag insertion indicator line
+  // Horizontal drag insertion indicator bar with luminous glow
   if (dragging_ && drop_list_index_ >= 0) {
-    int line_y = g.list_area.top() + drop_list_index_ * 40 - 2;
-    p.setPen(QPen(th.accent, 2.0));
-    p.drawLine(g.list_area.left() + 6, line_y, g.list_area.right() - 6, line_y);
-    p.setBrush(th.accent);
-    p.setPen(Qt::NoPen);
-    p.drawEllipse(QPointF(g.list_area.left() + 6, line_y), 3.0, 3.0);
+    int rel_row = drop_list_index_ - scroll_offset_;
+    if (rel_row >= 0 && rel_row <= g.visible_rows) {
+      int line_y = g.list_area.top() + rel_row * 38 - 2;
+      p.setPen(QPen(QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 80), 5.0, Qt::SolidLine, Qt::RoundCap));
+      p.drawLine(g.list_area.left() + 8, line_y, g.list_area.right() - 8, line_y);
+      p.setPen(QPen(th.accent, 2.2, Qt::SolidLine, Qt::RoundCap));
+      p.drawLine(g.list_area.left() + 8, line_y, g.list_area.right() - 8, line_y);
+      p.setBrush(QColor(235, 242, 255));
+      p.setPen(Qt::NoPen);
+      p.drawEllipse(QPointF(g.list_area.left() + 8, line_y), 3.2, 3.2);
+      p.drawEllipse(QPointF(g.list_area.right() - 8, line_y), 3.2, 3.2);
+    }
   }
 
-  // 5. Bottom Space Switcher Strip (Zen style)
+  // Inline "New space name..." crisp input shell when creating a Space
+  if (creating_space_) {
+    DrawKinInputShell(p, g.space_prompt_box, true, false, 9);
+  }
+
+  // 5. Bottom Space Switcher Strip (unified Ghost pills + Outline `+` New Space button)
   p.setPen(QPen(th.divider, 1.0));
   p.drawLine(g.footer_area.left() + 14, g.footer_area.top(),
              g.footer_area.right() - 14, g.footer_area.top());
 
   for (size_t i = 0; i < g.space_dot_rects.size() && i < spaces_.size(); ++i) {
     bool is_cur = (spaces_[i].id == active_space_id_);
-    const QRect& sr = g.space_dot_rects[i];
-    if (is_cur) {
-      QPainterPath sp;
-      sp.addRoundedRect(sr, 7, 7);
-      p.fillPath(sp, th.selection_fill);
-    }
-    p.setFont(UiFont(9, is_cur ? QFont::DemiBold : QFont::Normal));
-    p.setPen(is_cur ? th.text_primary : th.text_muted);
-    p.drawText(sr, Qt::AlignCenter, QString::fromStdString(spaces_[i].name));
+    bool hov = (static_cast<int>(i) == hovered_space_index_);
+    DrawKinButton(p, g.space_dot_rects[i], QString::fromStdString(spaces_[i].name),
+                  KinButtonVariant::kGhost, {hov, is_cur, false}, 7);
   }
 
-  // "+" New Space button on bottom right
-  p.setFont(UiFont(13, QFont::Normal));
-  p.setPen(th.text_secondary);
-  p.drawText(g.new_space_btn, Qt::AlignCenter, "+");
+  // "+" New Space button on bottom right (Outline variant, unified icon_sm)
+  {
+    QColor fg;
+    DrawKinButtonShell(p, g.new_space_btn, KinButtonVariant::kOutline,
+                       {hovered_new_space_, creating_space_, false}, 7, &fg);
+    DrawPlusIcon(p, CenteredIconBox(g.new_space_btn, th.icon_sm), fg);
+  }
 
-  // 6. Floating drag ghost pill tracking the cursor
+  // 6. Elevated floating drag ghost card tracking the cursor
   if (dragging_) {
-    QRect ghost(drag_pos_.x() - 120, drag_pos_.y() - 18, 240, 34);
+    QRect ghost(drag_pos_.x() - 122, drag_pos_.y() - 19, 244, 38);
+    // Soft shadow under ghost card
+    QPainterPath sp;
+    sp.addRoundedRect(ghost.translated(0, 4).adjusted(-2, -1, 2, 3), 11, 11);
+    p.fillPath(sp, QColor(0, 0, 0, 95));
+
     QPainterPath gp;
-    gp.addRoundedRect(ghost, 9, 9);
-    p.fillPath(gp, th.surface_card);
-    p.setPen(QPen(th.accent, 1.4));
+    gp.addRoundedRect(ghost, 10, 10);
+    p.fillPath(gp, QColor(28, 32, 42, 238));
+    p.setPen(QPen(th.accent, 1.5));
     p.drawPath(gp);
+
+    QPixmap fav = LookupFavicon(visuals_, drag_tab_id_);
+    DrawFaviconOrFallback(p, QRectF(ghost.left() + 10, ghost.center().y() - 8, 16, 16),
+                          fav, th.text_primary);
     p.setFont(UiFont(9, QFont::Medium));
     p.setPen(th.text_primary);
     QFontMetrics fm(p.font());
-    p.drawText(ghost.adjusted(12, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft,
-               fm.elidedText(drag_tab_title_, Qt::ElideRight, ghost.width() - 24));
+    p.drawText(ghost.adjusted(32, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft,
+               fm.elidedText(drag_tab_title_, Qt::ElideRight, ghost.width() - 44));
   }
 }
 
@@ -785,6 +1121,7 @@ QRect CtrlTabSwitcherOverlay::PanelRect() const {
 
 void CtrlTabSwitcherOverlay::ShowCycle(std::vector<kin::TabInfo> mru_tabs,
                                        const TabVisualMap& visuals, int delta) {
+  if (mru_tabs.size() > 5) mru_tabs.resize(5);
   tabs_ = std::move(mru_tabs);
   visuals_ = &visuals;
   selected_index_ = 0;
@@ -1095,20 +1432,15 @@ void CommandPaletteOverlay::paintEvent(QPaintEvent*) {
     }
 
     int right_reserve = 20;
-    if (item.kind == kin::PaletteResultKind::kOpenTab) {
-      right_reserve = 112;
-      p.setFont(UiFont(9, QFont::Normal));
-      p.setPen(sel ? th.text_secondary : th.text_muted);
-      p.drawText(QRect(row.right() - 108, row.top(), 96, row.height()),
-                 Qt::AlignVCenter | Qt::AlignRight, "Switch to Tab  →");
-    } else if (!item.shortcut.empty()) {
-      right_reserve = 88;
+    if (!item.shortcut.empty()) {
+      right_reserve = 92;
       DrawKeycapBadge(p, row.right() - 10, row.center().y(), QString::fromStdString(item.shortcut));
     }
 
     QString title = QString::fromStdString(item.title);
     QString inline_sub;
-    if (item.kind == kin::PaletteResultKind::kOpenTab) {
+    if (item.kind == kin::PaletteResultKind::kNavigateUrl && !item.subtitle.empty() &&
+        item.subtitle != "Navigate directly") {
       inline_sub = FormatDomain(item.subtitle);
     } else if (item.kind == kin::PaletteResultKind::kCommand && !item.subtitle.empty()) {
       inline_sub = QString::fromStdString(item.subtitle);
@@ -1145,30 +1477,78 @@ void CommandPaletteOverlay::paintEvent(QPaintEvent*) {
 }
 
 // ============================================================================
-// KeybindsOverlay (`space k`) — Dead-Center
+// KeybindsOverlay (`?` / `space k`) — Categorized Cheat Sheet with Sticky Scroll
 // ============================================================================
+
+namespace {
+
+int ShortcutCategoryOrder(const std::string& cmd_id) {
+  if (cmd_id.rfind("page.", 0) == 0 || cmd_id.rfind("nav.", 0) == 0 || cmd_id.rfind("hints.", 0) == 0) return 0;
+  if (cmd_id.rfind("tabs.", 0) == 0 || cmd_id.rfind("spaces.", 0) == 0) return 1;
+  if (cmd_id.rfind("palette.", 0) == 0 || cmd_id.rfind("overlay.", 0) == 0 ||
+      cmd_id.rfind("hud.", 0) == 0 || cmd_id.rfind("keybinds.", 0) == 0 ||
+      cmd_id.rfind("settings.", 0) == 0 || cmd_id.rfind("history.", 0) == 0 ||
+      cmd_id.rfind("downloads.", 0) == 0 || cmd_id.rfind("onboarding.", 0) == 0) return 2;
+  if (cmd_id.rfind("mode.", 0) == 0) return 3;
+  return 4;
+}
+
+QString ShortcutCategoryName(int order) {
+  switch (order) {
+    case 0: return "Navigation & Scrolling";
+    case 1: return "Tabs & Spaces";
+    case 2: return "Command Bar & Overlays";
+    case 3: return "Modes & Input";
+    default: return "Privacy & Adblock";
+  }
+}
+
+}  // namespace
 
 KeybindsOverlay::KeybindsOverlay(QWidget* parent) : QWidget(parent) {
   setAttribute(Qt::WA_TranslucentBackground, true);
   input_ = new QLineEdit(this);
   input_->setFont(UiFont(11, QFont::Normal));
   input_->setPlaceholderText("Search commands or shortcuts...");
-  input_->setStyleSheet(CleanLineEditStylesheet(true));
+  input_->setStyleSheet(TransparentLineEditStylesheet());
 
   connect(input_, &QLineEdit::textChanged, this, [this]() { UpdateFilter(); });
 }
 
 QRect KeybindsOverlay::PanelRect() const {
-  int w = std::min(640, width() - 80);
-  int h = std::min(460, height() - 96);
+  int w = std::min(740, width() - 80);
+  int h = std::min(580, height() - 84);
   return QRect((width() - w) / 2, CenteredTopY(height(), h), w, h);
+}
+
+int KeybindsOverlay::MaxVisibleRows() const {
+  QRect r = PanelRect();
+  return std::max(1, (r.height() - 108) / 36);
+}
+
+void KeybindsOverlay::EnsureSelectionVisible() {
+  int visible = MaxVisibleRows();
+  int total = static_cast<int>(rows_.size());
+  int max_off = std::max(0, total - visible);
+  scroll_offset_ = std::clamp(scroll_offset_, 0, max_off);
+  if (selected_row_ < scroll_offset_) {
+    scroll_offset_ = selected_row_;
+    // If a category header sits right above this first item, reveal it too
+    if (scroll_offset_ > 0 && rows_[scroll_offset_ - 1].is_header) {
+      scroll_offset_ -= 1;
+    }
+  } else if (selected_row_ >= scroll_offset_ + visible) {
+    scroll_offset_ = selected_row_ - visible + 1;
+  }
+  scroll_offset_ = std::clamp(scroll_offset_, 0, max_off);
 }
 
 void KeybindsOverlay::Open(const kin::KeymapEngine& keymap, const QString& config_path) {
   keymap_ = &keymap;
   config_path_ = config_path;
   input_->clear();
-  selected_index_ = 0;
+  selected_row_ = 0;
+  scroll_offset_ = 0;
   UpdateFilter();
   show();
   raise();
@@ -1180,27 +1560,77 @@ void KeybindsOverlay::Open(const kin::KeymapEngine& keymap, const QString& confi
 void KeybindsOverlay::UpdateFilter() {
   if (!keymap_) return;
   hits_ = keymap_->SearchCommands(input_->text().toStdString());
-  selected_index_ = 0;
+  rows_.clear();
+
+  // Group hits by category order
+  std::vector<int> buckets[5];
+  for (int i = 0; i < static_cast<int>(hits_.size()); ++i) {
+    int cat = ShortcutCategoryOrder(hits_[i].command.id);
+    buckets[cat].push_back(i);
+  }
+  for (int c = 0; c < 5; ++c) {
+    if (buckets[c].empty()) continue;
+    rows_.push_back({true, ShortcutCategoryName(c), -1});
+    for (int hi : buckets[c]) {
+      rows_.push_back({false, {}, hi});
+    }
+  }
+
+  selected_row_ = 0;
+  scroll_offset_ = 0;
+  for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+    if (!rows_[i].is_header) {
+      selected_row_ = i;
+      break;
+    }
+  }
   update();
 }
 
 void KeybindsOverlay::MoveSelection(int delta) {
-  if (hits_.empty()) return;
-  int n = static_cast<int>(hits_.size());
-  selected_index_ = (selected_index_ + delta) % n;
-  if (selected_index_ < 0) selected_index_ += n;
+  int n = static_cast<int>(rows_.size());
+  if (n <= 0) return;
+  int step = (delta >= 0) ? 1 : -1;
+  int next = selected_row_;
+  for (int tries = 0; tries < n; ++tries) {
+    next = (next + step + n) % n;
+    if (!rows_[next].is_header) {
+      selected_row_ = next;
+      break;
+    }
+  }
+  EnsureSelectionVisible();
   update();
 }
 
 void KeybindsOverlay::resizeEvent(QResizeEvent*) {
   QRect r = PanelRect();
   input_->setGeometry(r.left() + 16, r.top() + 48, r.width() - 32, 34);
+  EnsureSelectionVisible();
 }
 
 void KeybindsOverlay::mousePressEvent(QMouseEvent* event) {
   if (!PanelRect().contains(event->pos())) {
     if (on_dismiss) on_dismiss();
   }
+}
+
+void KeybindsOverlay::wheelEvent(QWheelEvent* event) {
+  if (!PanelRect().contains(event->position().toPoint())) {
+    event->ignore();
+    return;
+  }
+  int visible = MaxVisibleRows();
+  int max_off = std::max(0, static_cast<int>(rows_.size()) - visible);
+  if (max_off > 0) {
+    int delta = event->angleDelta().y() > 0 ? -1 : +1;
+    int next = std::clamp(scroll_offset_ + delta, 0, max_off);
+    if (next != scroll_offset_) {
+      scroll_offset_ = next;
+      update();
+    }
+  }
+  event->accept();
 }
 
 void KeybindsOverlay::paintEvent(QPaintEvent*) {
@@ -1211,23 +1641,37 @@ void KeybindsOverlay::paintEvent(QPaintEvent*) {
   QRect r = PanelRect();
   DrawKinPanel(p, r, th.panel_radius);
 
-  p.setFont(UiFont(11, QFont::DemiBold));
+  p.setFont(UiFont(12, QFont::DemiBold));
   p.setPen(th.text_primary);
-  p.drawText(QRect(r.left() + 18, r.top() + 12, 220, 26), Qt::AlignVCenter | Qt::AlignLeft, "Keybindings");
+  p.drawText(QRect(r.left() + 18, r.top() + 12, 260, 26), Qt::AlignVCenter | Qt::AlignLeft,
+             QString("All Shortcuts  (%1)").arg(hits_.size()));
 
   p.setFont(MonoFont(8, QFont::Normal));
   p.setPen(th.text_muted);
-  p.drawText(QRect(r.left() + 200, r.top() + 12, r.width() - 218, 26),
-             Qt::AlignVCenter | Qt::AlignRight, config_path_);
+  p.drawText(QRect(r.left() + 260, r.top() + 12, r.width() - 278, 26),
+             Qt::AlignVCenter | Qt::AlignRight, "Rebind in Settings (Ctrl+,)  ·  " + config_path_);
 
-  int y = r.top() + 94;
-  int row_h = 38;
-  int max_rows = std::max(1, (r.height() - 106) / row_h);
-  int start = std::max(0, selected_index_ - max_rows + 1);
+  DrawKinInputShell(p, QRect(r.left() + 16, r.top() + 48, r.width() - 32, 34), input_->hasFocus(), false, 9);
 
-  for (int i = start; i < static_cast<int>(hits_.size()) && (i - start) < max_rows; ++i) {
-    const auto& h = hits_[i];
-    bool sel = (i == selected_index_);
+  int y = r.top() + 92;
+  const int row_h = 36;
+  const int max_rows = MaxVisibleRows();
+
+  for (int i = scroll_offset_; i < static_cast<int>(rows_.size()) && (i - scroll_offset_) < max_rows; ++i) {
+    const auto& dr = rows_[i];
+    if (dr.is_header) {
+      p.setFont(UiFont(8, QFont::Bold));
+      p.setPen(th.accent);
+      p.drawText(QRect(r.left() + 18, y + 6, r.width() - 36, row_h - 8),
+                 Qt::AlignVCenter | Qt::AlignLeft, dr.header_title.toUpper());
+      p.setPen(QPen(th.divider, 1.0));
+      p.drawLine(r.left() + 18, y + row_h - 2, r.right() - 18, y + row_h - 2);
+      y += row_h;
+      continue;
+    }
+
+    const auto& h = hits_[dr.hit_index];
+    bool sel = (i == selected_row_);
     QRect row(r.left() + 8, y, r.width() - 16, row_h - 4);
     if (sel) {
       QPainterPath rp;
@@ -1235,62 +1679,194 @@ void KeybindsOverlay::paintEvent(QPaintEvent*) {
       p.fillPath(rp, th.selection_fill);
     }
 
-    p.setFont(UiFont(10, QFont::Normal));
+    p.setFont(UiFont(10, sel ? QFont::Medium : QFont::Normal));
     p.setPen(th.text_primary);
     p.drawText(QRect(row.left() + 12, row.top(), 240, row.height()),
                Qt::AlignVCenter | Qt::AlignLeft, QString::fromStdString(h.command.title));
 
     p.setFont(MonoFont(8, QFont::Normal));
     p.setPen(th.text_muted);
-    p.drawText(QRect(row.left() + 260, row.top(), 190, row.height()),
+    p.drawText(QRect(row.left() + 256, row.top(), 210, row.height()),
                Qt::AlignVCenter | Qt::AlignLeft, QString::fromStdString(h.command.id));
 
     if (!h.shortcuts.empty()) {
-      DrawKeycapBadge(p, row.right() - 10, row.center().y(), QString::fromStdString(h.shortcuts.front()));
+      QStringList all_keys;
+      for (const auto& sc : h.shortcuts) all_keys << QString::fromStdString(sc);
+      DrawKeycapBadge(p, row.right() - 10, row.center().y(), all_keys.join("  ·  "));
     }
     y += row_h;
   }
 }
 
 // ============================================================================
-// SettingsOverlay (`Ctrl+,` / `space ,`) — Dead-Center
+// SettingsOverlay (`Ctrl+,` / `space ,`) — Ardia-Style Categorized Settings
 // ============================================================================
 
 SettingsOverlay::SettingsOverlay(QWidget* parent) : QWidget(parent) {
   setAttribute(Qt::WA_TranslucentBackground, true);
+  search_input_ = new QLineEdit(this);
+  search_input_->setFont(UiFont(10, QFont::Normal));
+  search_input_->setPlaceholderText("Search keybindings, commands, or spaces…");
+  search_input_->setStyleSheet(TransparentLineEditStylesheet());
+  search_input_->hide();
+
+  connect(search_input_, &QLineEdit::textChanged, this, [this]() {
+    selected_index_ = 0;
+    scroll_offset_ = 0;
+    update();
+  });
 }
 
 QRect SettingsOverlay::PanelRect() const {
-  int w = std::min(640, width() - 80);
-  int h = 58 + static_cast<int>(rows_.size()) * 46 + 14;
+  int w = std::min(780, width() - 80);
+  int h = std::min(500, height() - 96);
   return QRect((width() - w) / 2, CenteredTopY(height(), h), w, h);
+}
+
+bool SettingsOverlay::IsKeybindingsCategory() const {
+  return active_category_ >= 0 && active_category_ < static_cast<int>(categories_.size()) &&
+         categories_[active_category_] == "Keybindings";
+}
+
+bool SettingsOverlay::IsSearchFocused() const {
+  return isVisible() && IsKeybindingsCategory() && search_input_->hasFocus();
+}
+
+QRect SettingsOverlay::SearchBoxRect() const {
+  QRect r = PanelRect();
+  const int sidebar_w = 166;
+  return QRect(r.left() + sidebar_w + 14, r.top() + 62, r.width() - sidebar_w - 28, 34);
+}
+
+int SettingsOverlay::ListTopY() const {
+  QRect r = PanelRect();
+  return IsKeybindingsCategory() ? (r.top() + 106) : (r.top() + 62);
+}
+
+int SettingsOverlay::MaxVisibleRows() const {
+  QRect r = PanelRect();
+  int avail = r.bottom() - 12 - ListTopY();
+  return std::max(1, avail / 52);
+}
+
+void SettingsOverlay::LayoutSearchInput() {
+  if (IsKeybindingsCategory()) {
+    search_input_->setGeometry(SearchBoxRect());
+    search_input_->show();
+  } else {
+    search_input_->clearFocus();
+    search_input_->hide();
+  }
+}
+
+void SettingsOverlay::EnsureSelectionVisible() {
+  auto f = FilteredRows();
+  int visible = MaxVisibleRows();
+  int max_off = std::max(0, static_cast<int>(f.size()) - visible);
+  scroll_offset_ = std::clamp(scroll_offset_, 0, max_off);
+  if (selected_index_ < scroll_offset_) {
+    scroll_offset_ = selected_index_;
+  } else if (selected_index_ >= scroll_offset_ + visible) {
+    scroll_offset_ = selected_index_ - visible + 1;
+  }
+  scroll_offset_ = std::clamp(scroll_offset_, 0, max_off);
+}
+
+std::vector<const SettingRow*> SettingsOverlay::FilteredRows() const {
+  std::vector<const SettingRow*> out;
+  const QString& cat = categories_[active_category_];
+  const QString q = IsKeybindingsCategory() ? search_input_->text().trimmed().toLower() : QString();
+  for (const auto& r : rows_) {
+    if (r.category != cat) continue;
+    if (!q.isEmpty()) {
+      if (!r.label.toLower().contains(q) &&
+          !r.description.toLower().contains(q) &&
+          !r.value.toLower().contains(q)) {
+        continue;
+      }
+    }
+    out.push_back(&r);
+  }
+  return out;
 }
 
 void SettingsOverlay::Open(std::vector<SettingRow> rows) {
   rows_ = std::move(rows);
   selected_index_ = 0;
+  scroll_offset_ = 0;
+  capturing_id_.clear();
+  search_input_->blockSignals(true);
+  search_input_->clear();
+  search_input_->blockSignals(false);
   show();
   raise();
+  LayoutSearchInput();
   update();
 }
 
 void SettingsOverlay::UpdateRows(std::vector<SettingRow> rows) {
   rows_ = std::move(rows);
-  if (selected_index_ >= static_cast<int>(rows_.size())) selected_index_ = 0;
+  auto f = FilteredRows();
+  if (selected_index_ >= static_cast<int>(f.size())) selected_index_ = std::max(0, static_cast<int>(f.size()) - 1);
+  EnsureSelectionVisible();
+  update();
+}
+
+void SettingsOverlay::SetCapturingSettingId(const QString& id) {
+  capturing_id_ = id;
+  if (!id.isEmpty()) search_input_->clearFocus();
   update();
 }
 
 void SettingsOverlay::MoveSelection(int delta) {
-  if (rows_.empty()) return;
-  int n = static_cast<int>(rows_.size());
+  auto f = FilteredRows();
+  if (f.empty()) return;
+  int n = static_cast<int>(f.size());
   selected_index_ = (selected_index_ + delta) % n;
   if (selected_index_ < 0) selected_index_ += n;
+  EnsureSelectionVisible();
+  update();
+}
+
+void SettingsOverlay::SwitchCategory(int delta) {
+  int n = static_cast<int>(categories_.size());
+  active_category_ = (active_category_ + delta) % n;
+  if (active_category_ < 0) active_category_ += n;
+  selected_index_ = 0;
+  scroll_offset_ = 0;
+  capturing_id_.clear();
+  LayoutSearchInput();
+  if (IsKeybindingsCategory()) search_input_->setFocus(Qt::ActiveWindowFocusReason);
   update();
 }
 
 void SettingsOverlay::ActivateSelected() {
-  if (rows_.empty() || selected_index_ < 0 || selected_index_ >= static_cast<int>(rows_.size())) return;
-  if (on_activate_setting) on_activate_setting(rows_[selected_index_].id);
+  auto f = FilteredRows();
+  if (f.empty() || selected_index_ < 0 || selected_index_ >= static_cast<int>(f.size())) return;
+  if (on_activate_setting) on_activate_setting(f[selected_index_]->id);
+}
+
+void SettingsOverlay::resizeEvent(QResizeEvent*) {
+  LayoutSearchInput();
+}
+
+void SettingsOverlay::wheelEvent(QWheelEvent* event) {
+  if (!PanelRect().contains(event->position().toPoint())) {
+    event->ignore();
+    return;
+  }
+  auto f = FilteredRows();
+  int visible = MaxVisibleRows();
+  int max_off = std::max(0, static_cast<int>(f.size()) - visible);
+  if (max_off > 0) {
+    int delta = event->angleDelta().y() > 0 ? -1 : +1;
+    int next = std::clamp(scroll_offset_ + delta, 0, max_off);
+    if (next != scroll_offset_) {
+      scroll_offset_ = next;
+      update();
+    }
+  }
+  event->accept();
 }
 
 void SettingsOverlay::mousePressEvent(QMouseEvent* event) {
@@ -1299,8 +1875,29 @@ void SettingsOverlay::mousePressEvent(QMouseEvent* event) {
     if (on_dismiss) on_dismiss();
     return;
   }
-  int idx = (event->pos().y() - (r.top() + 58)) / 46;
-  if (idx >= 0 && idx < static_cast<int>(rows_.size())) {
+  const int sidebar_w = 166;
+  if (event->pos().x() < r.left() + sidebar_w) {
+    int cidx = (event->pos().y() - (r.top() + 62)) / 38;
+    if (cidx >= 0 && cidx < static_cast<int>(categories_.size())) {
+      active_category_ = cidx;
+      selected_index_ = 0;
+      scroll_offset_ = 0;
+      capturing_id_.clear();
+      LayoutSearchInput();
+      if (IsKeybindingsCategory()) search_input_->setFocus(Qt::ActiveWindowFocusReason);
+      update();
+    }
+    return;
+  }
+  if (IsKeybindingsCategory() && SearchBoxRect().contains(event->pos())) {
+    search_input_->setFocus(Qt::ActiveWindowFocusReason);
+    update();
+    return;
+  }
+  auto f = FilteredRows();
+  int vis_idx = (event->pos().y() - ListTopY()) / 52;
+  int idx = scroll_offset_ + vis_idx;
+  if (vis_idx >= 0 && vis_idx < MaxVisibleRows() && idx >= 0 && idx < static_cast<int>(f.size())) {
     selected_index_ = idx;
     ActivateSelected();
   }
@@ -1314,49 +1911,270 @@ void SettingsOverlay::paintEvent(QPaintEvent*) {
   QRect r = PanelRect();
   DrawKinPanel(p, r, th.panel_radius);
 
+  // Header
   DrawSettingsIcon(p, QRectF(r.left() + 18, r.top() + 18, 18, 18), th.text_secondary);
   p.setFont(UiFont(12, QFont::DemiBold));
   p.setPen(th.text_primary);
-  p.drawText(QRect(r.left() + 44, r.top() + 12, 220, 30), Qt::AlignVCenter | Qt::AlignLeft, "Kin Settings");
-
-  DrawKeycapBadge(p, r.right() - 16, r.top() + 27, "j/k  ·  ↵ toggle  ·  esc");
+  p.drawText(QRect(r.left() + 44, r.top() + 12, 220, 30), Qt::AlignVCenter | Qt::AlignLeft, "Settings");
+  DrawKeycapBadge(p, r.right() - 16, r.top() + 27, "h/l category  ·  j/k select  ·  ↵ toggle / rebind");
 
   p.setPen(QPen(th.divider, 1.0));
   p.drawLine(r.left() + 14, r.top() + 52, r.right() - 14, r.top() + 52);
 
-  int y = r.top() + 58;
-  for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
-    const auto& item = rows_[i];
+  // Left Category Sidebar (unified Ghost buttons)
+  const int sidebar_w = 166;
+  p.drawLine(r.left() + sidebar_w, r.top() + 52, r.left() + sidebar_w, r.bottom() - 12);
+
+  int cy = r.top() + 62;
+  for (int c = 0; c < static_cast<int>(categories_.size()); ++c) {
+    bool active = (c == active_category_);
+    QRect cr(r.left() + 10, cy, sidebar_w - 20, 34);
+    QColor fg;
+    DrawKinButtonShell(p, cr, KinButtonVariant::kGhost, {false, active, false}, 8, &fg);
+    p.setFont(UiFont(10, active ? QFont::DemiBold : QFont::Normal));
+    p.setPen(active ? th.text_primary : th.text_secondary);
+    p.drawText(cr.adjusted(12, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, categories_[c]);
+    cy += 38;
+  }
+
+  // Search box shell when in Keybindings category
+  if (IsKeybindingsCategory()) {
+    DrawKinInputShell(p, SearchBoxRect(), search_input_->hasFocus(), false, 9);
+  }
+
+  // Right Pane Settings Rows (scrollable with sticky scroll_offset_)
+  auto f = FilteredRows();
+  int y = ListTopY();
+  const int right_x = r.left() + sidebar_w + 12;
+  const int right_w = r.width() - sidebar_w - 24;
+  const int max_vis = MaxVisibleRows();
+
+  for (int i = scroll_offset_; i < static_cast<int>(f.size()) && (i - scroll_offset_) < max_vis; ++i) {
+    const auto* item = f[i];
     bool sel = (i == selected_index_);
-    QRect row(r.left() + 8, y, r.width() - 16, 42);
-    if (sel) {
+    bool capturing = (!capturing_id_.isEmpty() && capturing_id_ == item->id);
+    QRect row(right_x, y, right_w, 46);
+    if (sel || capturing) {
       QPainterPath rp;
       rp.addRoundedRect(row, th.row_radius, th.row_radius);
-      p.fillPath(rp, th.selection_fill);
+      p.fillPath(rp, capturing ? QColor(th.accent_amber.red(), th.accent_amber.green(), th.accent_amber.blue(), 34)
+                               : th.selection_fill);
+      if (capturing) {
+        p.setPen(QPen(th.accent_amber, 1.2));
+        p.drawPath(rp);
+      }
     }
+
+    QString pill_text = capturing ? "Press new key…  (Esc cancel)" : item->value;
+    QFont pill_font = MonoFont(8, QFont::Medium);
+    QFontMetrics vfm(pill_font);
+    int vw = std::min(260, vfm.horizontalAdvance(pill_text) + 18);
+    QRect vr(row.right() - vw - 10, row.center().y() - 12, vw, 24);
+    int text_max_w = std::max(120, vr.left() - row.left() - 20);
 
     p.setFont(UiFont(10, sel ? QFont::Medium : QFont::Normal));
     p.setPen(th.text_primary);
-    p.drawText(QRect(row.left() + 14, row.top(), 240, row.height()),
-               Qt::AlignVCenter | Qt::AlignLeft, item.label);
+    p.drawText(QRect(row.left() + 12, row.top() + 5, text_max_w, 18),
+               Qt::AlignVCenter | Qt::AlignLeft, item->label);
 
-    p.setFont(UiFont(9, QFont::Normal));
+    p.setFont(UiFont(8, QFont::Normal));
     p.setPen(th.text_muted);
-    p.drawText(QRect(row.left() + 230, row.top(), 190, row.height()),
-               Qt::AlignVCenter | Qt::AlignLeft, item.description);
+    p.drawText(QRect(row.left() + 12, row.top() + 23, text_max_w, 16),
+               Qt::AlignVCenter | Qt::AlignLeft, item->description);
 
-    p.setFont(MonoFont(9, QFont::Medium));
-    QFontMetrics vfm(p.font());
-    int vw = vfm.horizontalAdvance(item.value) + 18;
-    QRect vr(row.right() - vw - 10, row.center().y() - 12, vw, 24);
-    QPainterPath vp;
-    vp.addRoundedRect(vr, 6, 6);
-    p.fillPath(vp, sel ? QColor(th.accent.red(), th.accent.green(), th.accent.blue(), 46)
-                       : QColor(255, 255, 255, 14));
-    p.setPen(sel ? th.text_primary : th.text_secondary);
-    p.drawText(vr, Qt::AlignCenter, item.value);
+    if (capturing) {
+      QPainterPath vp;
+      vp.addRoundedRect(vr, 6, 6);
+      p.fillPath(vp, QColor(th.accent_amber.red(), th.accent_amber.green(), th.accent_amber.blue(), 64));
+      p.setPen(QPen(th.accent_amber, 1.0));
+      p.drawPath(vp);
+      p.setFont(pill_font);
+      p.setPen(th.accent_amber);
+      p.drawText(vr, Qt::AlignCenter, vfm.elidedText(pill_text, Qt::ElideRight, vr.width() - 8));
+    } else {
+      DrawKinButton(p, vr, pill_text, KinButtonVariant::kSecondary, {false, sel, false}, 6, &pill_font);
+    }
 
-    y += 46;
+    y += 52;
+  }
+}
+
+// ============================================================================
+// SpaceTransitionOverlay — 120Hz Directional "Flash" Transition
+// ============================================================================
+
+SpaceTransitionOverlay::SpaceTransitionOverlay(QWidget* parent) : QWidget(parent) {
+  setAttribute(Qt::WA_TransparentForMouseEvents, true);
+  setAttribute(Qt::WA_OpaquePaintEvent, true);
+  frame_timer_.setInterval(8);  // 120Hz tick
+  connect(&frame_timer_, &QTimer::timeout, this, [this]() {
+    const qint64 now_ns = clock_.nsecsElapsed();
+    double dt = std::clamp((now_ns - last_ns_) * 1e-9, 0.001, 0.033);
+    last_ns_ = now_ns;
+
+    if (warping_) {
+      warp_phase_ += dt * 5.2;
+      warp_fade_in_ = std::min(1.0, warp_fade_in_ + dt * 6.5);
+      update();
+      return;
+    }
+
+    // Critically-damped spring (~120ms silky settle, zero overshoot)
+    constexpr double omega = 34.0;
+    const double disp = s_ - 1.0;
+    const double exp_term = std::exp(-omega * dt);
+    const double next_disp = (disp + (s_vel_ + omega * disp) * dt) * exp_term;
+    s_vel_ = (s_vel_ - omega * (s_vel_ + omega * disp) * dt) * exp_term;
+    s_ = 1.0 + next_disp;
+
+    if (std::abs(1.0 - s_) < 0.003 && std::abs(s_vel_) < 0.08) {
+      Stop();
+      return;
+    }
+    update();
+  });
+}
+
+void SpaceTransitionOverlay::StartWarp(const QPixmap& backdrop_frame) {
+  if (warping_) return;
+  warping_ = true;
+  warp_phase_ = 0.0;
+  warp_fade_in_ = 0.0;
+  if (!backdrop_frame.isNull()) {
+    to_blur_ = CreateHorizontalMotionBlur(backdrop_frame, 28);
+  }
+  clock_.restart();
+  last_ns_ = 0;
+  show();
+  frame_timer_.start();
+  update();
+}
+
+void SpaceTransitionOverlay::Start(const QPixmap& /*from_frame*/, const QPixmap& to_frame, int direction) {
+  warping_ = false;
+  if (to_frame.isNull() || width() < 32 || height() < 32) {
+    Stop();
+    return;
+  }
+  const bool was_running = isVisible() && s_ < 0.95;
+  const int prev_dir = direction_;
+  const double prev_s = s_;
+
+  direction_ = (direction >= 0) ? +1 : -1;
+  travel_scale_ = (was_running && direction_ != prev_dir) ? std::clamp(prev_s, 0.35, 1.0) : 1.0;
+
+  to_sharp_ = to_frame;
+  to_blur_ = CreateHorizontalMotionBlur(to_frame, 16);
+
+  s_ = 0.0;
+  s_vel_ = 5.5;
+  clock_.restart();
+  last_ns_ = 0;
+  show();
+  frame_timer_.start();
+  update();
+}
+
+void SpaceTransitionOverlay::Stop() {
+  frame_timer_.stop();
+  warping_ = false;
+  warp_fade_in_ = 0.0;
+  s_ = 1.0;
+  s_vel_ = 0.0;
+  travel_scale_ = 1.0;
+  hide();
+  to_sharp_ = {};
+  to_blur_ = {};
+}
+
+void SpaceTransitionOverlay::paintEvent(QPaintEvent*) {
+  QPainter p(this);
+  p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+  p.setRenderHint(QPainter::Antialiasing, true);
+
+  const qreal W = static_cast<qreal>(width());
+  const qreal H = static_cast<qreal>(height());
+  const auto& th = KinTheme::Current();
+
+  if (warping_) {
+    // Kinetic 120Hz Warp Tunnel: single steady panning dark blur (zero light/dark strobing!) + 3-layer streaks
+    p.fillRect(rect(), QColor(9, 10, 14));
+
+    if (!to_blur_.isNull()) {
+      p.setOpacity(0.32 * warp_fade_in_);
+      const qreal pan = std::fmod(warp_phase_ * W * 0.42, W);
+      p.drawPixmap(QRectF(-pan, 0, W, H), to_blur_, QRectF(to_blur_.rect()));
+      p.drawPixmap(QRectF(W - pan, 0, W, H), to_blur_, QRectF(to_blur_.rect()));
+    }
+
+    p.setOpacity(1.0);
+    p.fillRect(rect(), QColor(9, 10, 14, static_cast<int>(150 * warp_fade_in_)));
+
+    // 3-layer parallax horizontal cinema speed streaks
+    const int streak_count = 24;
+    for (int i = 0; i < streak_count; ++i) {
+      const double seed = std::sin(i * 12.9898 + 1.37) * 43758.5453;
+      const double frac_y = seed - std::floor(seed);
+      const int layer = i % 3;
+      const double speed = (layer == 0) ? 1.65 : (layer == 1 ? 1.10 : 0.65);
+      const double t = std::fmod(warp_phase_ * speed + frac_y * 4.3, 1.35);
+      const qreal len = (layer == 0) ? 260.0 : (layer == 1 ? 165.0 : 95.0);
+      const qreal x = W + len - t * (W + len * 2.0);
+      const qreal y = frac_y * H;
+      const int base_a = (layer == 0) ? 105 : (layer == 1 ? 62 : 34);
+      const int alpha = static_cast<int>(base_a * warp_fade_in_);
+      const QColor col = (layer == 0) ? th.accent : QColor(232, 240, 255);
+      QLinearGradient lg(x, y, x + len, y);
+      lg.setColorAt(0.0, QColor(col.red(), col.green(), col.blue(), 0));
+      lg.setColorAt(0.30, QColor(col.red(), col.green(), col.blue(), alpha));
+      lg.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0));
+      p.setPen(Qt::NoPen);
+      p.setBrush(lg);
+      const qreal thick = (layer == 0) ? 2.6 : (layer == 1 ? 1.7 : 1.1);
+      p.drawRoundedRect(QRectF(x, y, len, thick), 1.0, 1.0);
+    }
+    return;
+  }
+
+  const qreal u = std::clamp(static_cast<qreal>(s_), 0.0, 1.0);
+  const qreal inv_u = 1.0 - u;
+  const qreal dir = static_cast<qreal>(direction_);
+
+  // 1. Physical Space direction:
+  //    dir = +1 (moving to RIGHT Space): new Space enters from RIGHT (+20px -> 0px) + right-edge glow
+  //    dir = -1 (moving to LEFT  Space): new Space enters from LEFT  (-20px -> 0px) + left-edge glow
+  const qreal pad_x = 11.0 * inv_u;
+  const qreal pad_y = pad_x * (H / std::max<qreal>(1.0, W));
+  const qreal kick_x = dir * 10.0 * travel_scale_ * std::pow(inv_u, 1.5);
+  QRectF dst(-pad_x + kick_x, -pad_y, W + pad_x * 2.0, H + pad_y * 2.0);
+
+  p.setOpacity(1.0);
+  p.drawPixmap(dst, to_sharp_, QRectF(to_sharp_.rect()));
+
+  // 2. Silky directional horizontal motion blur sharpening smoothly to 0.0
+  const qreal blur_amt = std::clamp(std::pow(inv_u, 1.05) * 0.78, 0.0, 0.78);
+  if (blur_amt > 0.015 && !to_blur_.isNull()) {
+    p.setOpacity(blur_amt);
+    p.drawPixmap(dst, to_blur_, QRectF(to_blur_.rect()));
+  }
+
+  // 3. Soft directional glow on the destination edge (right edge when moving right, left edge when moving left)
+  p.setOpacity(1.0);
+  const int edge_alpha = static_cast<int>(64 * std::pow(inv_u, 1.3));
+  if (edge_alpha > 2) {
+    const qreal bloom_w = 64.0;
+    const QColor& acc = th.accent;
+    if (dir > 0) {
+      QLinearGradient lg(W - bloom_w, 0, W, 0);
+      lg.setColorAt(0.0, QColor(acc.red(), acc.green(), acc.blue(), 0));
+      lg.setColorAt(1.0, QColor(acc.red(), acc.green(), acc.blue(), edge_alpha));
+      p.fillRect(QRectF(W - bloom_w, 0, bloom_w, H), lg);
+    } else {
+      QLinearGradient lg(0, 0, bloom_w, 0);
+      lg.setColorAt(0.0, QColor(acc.red(), acc.green(), acc.blue(), edge_alpha));
+      lg.setColorAt(1.0, QColor(acc.red(), acc.green(), acc.blue(), 0));
+      p.fillRect(QRectF(0, 0, bloom_w, H), lg);
+    }
   }
 }
 

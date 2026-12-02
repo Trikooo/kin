@@ -19,6 +19,9 @@ std::string_view OverlayKindName(OverlayKind overlay) {
     case OverlayKind::kSpaceSwitcher:  return "space_switcher";
     case OverlayKind::kKeybinds:       return "keybinds";
     case OverlayKind::kSettings:       return "settings";
+    case OverlayKind::kHistory:        return "history";
+    case OverlayKind::kDownloads:      return "downloads";
+    case OverlayKind::kOnboarding:     return "onboarding";
   }
   return "none";
 }
@@ -46,7 +49,8 @@ void ModeController::TogglePassthrough() {
 
 void ModeController::OpenOverlay(OverlayKind kind, bool focus_search) {
   overlay_ = kind;
-  overlay_search_ = (kind == OverlayKind::kCommandPalette || kind == OverlayKind::kKeybinds)
+  overlay_search_ = (kind == OverlayKind::kCommandPalette || kind == OverlayKind::kKeybinds ||
+                     kind == OverlayKind::kHistory)
                         ? true
                         : focus_search;
 }

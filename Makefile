@@ -1,5 +1,5 @@
 CXX      ?= g++
-CXXFLAGS ?= -std=c++20 -Wall -Wextra -Wpedantic -O2 -Icore/include
+CXXFLAGS ?= -std=c++20 -Wall -Wextra -Wpedantic -O2 -MMD -MP -Icore/include
 BUILD    := build
 
 CORE_SRCS := \
@@ -9,7 +9,11 @@ CORE_SRCS := \
 	core/src/mode_controller.cpp \
 	core/src/keymap_engine.cpp \
 	core/src/tab_space_model.cpp \
-	core/src/adblock_engine.cpp
+	core/src/adblock_engine.cpp \
+	core/src/browser_data.cpp \
+	core/src/browser_importer.cpp
+
+CORE_LIBS := -lsqlite3
 
 CORE_OBJS := $(patsubst core/src/%.cpp,$(BUILD)/core/%.o,$(CORE_SRCS))
 CORE_LIB  := $(BUILD)/libkin_core.a
@@ -21,6 +25,7 @@ PREVIEW_SRCS := \
 	preview/theme.cpp \
 	preview/adblock_interceptor.cpp \
 	preview/overlays.cpp \
+	preview/daily_overlays.cpp \
 	preview/kin_window.cpp \
 	preview/main.cpp
 
@@ -46,15 +51,15 @@ $(CORE_LIB): $(CORE_OBJS)
 
 $(TEST_BIN): tests/kin_tests.cpp $(CORE_LIB)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $< $(CORE_LIB) -o $@
+	$(CXX) $(CXXFLAGS) $< $(CORE_LIB) $(CORE_LIBS) -o $@
 
 $(SIM_BIN): tools/kin_sim/main.cpp $(CORE_LIB)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $< $(CORE_LIB) -o $@
+	$(CXX) $(CXXFLAGS) $< $(CORE_LIB) $(CORE_LIBS) -o $@
 
 $(PREV_BIN): $(PREVIEW_OBJS) $(CORE_LIB)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $(PREVIEW_OBJS) $(CORE_LIB) $(QT_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(PREVIEW_OBJS) $(CORE_LIB) $(CORE_LIBS) $(QT_LIBS) -o $@
 
 preview: $(PREV_BIN)
 
@@ -72,3 +77,5 @@ filters:
 
 clean:
 	rm -rf $(BUILD)
+
+-include $(CORE_OBJS:.o=.d) $(PREVIEW_OBJS:.o=.d)

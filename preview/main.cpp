@@ -7,12 +7,11 @@
 #include "kin_window.h"
 
 int main(int argc, char* argv[]) {
-  // Enable Chromium's native 0px-gutter auto-hiding overlay scrollbars
-  // (invisible at rest, fade in cleanly only while scrolling).
+  // Enable Chromium's native smooth impulse mouse-wheel scrolling + overlay scrollbars
   QByteArray flags = qgetenv("QTWEBENGINE_CHROMIUM_FLAGS");
-  if (!flags.contains("OverlayScrollbar")) {
+  if (!flags.contains("enable-smooth-scrolling")) {
     if (!flags.isEmpty()) flags.append(' ');
-    flags.append("--enable-features=OverlayScrollbar");
+    flags.append("--enable-smooth-scrolling --enable-features=ImpulseScrollAnimations,OverlayScrollbar");
     qputenv("QTWEBENGINE_CHROMIUM_FLAGS", flags);
   }
 

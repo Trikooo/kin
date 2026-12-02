@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QLineEdit>
 #include <QPoint>
 #include <QString>
@@ -29,7 +30,7 @@ class HudLayer : public QWidget {
   bool IsPinnedUrlVisible() const { return pinned_url_visible_; }
   void UpdateCurrentUrl(const QString& full_url, bool is_https);
   void ShowOriginToast(const QString& domain, bool is_https, uint64_t blocked_count);
-  void ShowToast(const QString& message, int duration_ms = 1800);
+  void ShowToast(const QString& message, int duration_ms = 1800, bool show_check = true);
   void ShowWhichKey(const QString& prefix, const std::vector<std::pair<QString, QString>>& hints);
   void HideWhichKey();
 
@@ -39,8 +40,10 @@ class HudLayer : public QWidget {
  private:
   kin::InputMode mode_ = kin::InputMode::kNormal;
   int load_progress_ = 0;
+  qreal load_opacity_ = 0.0;
   QString hover_url_;
   QString toast_text_;
+  bool toast_show_check_ = true;
   QString origin_text_;
   bool origin_https_ = true;
 
@@ -76,6 +79,8 @@ class TabSwitcherOverlay : public QWidget {
                uint64_t blocked_total);
   void SetSearchActive(bool active);
   bool IsSearchActive() const { return search_active_; }
+  bool IsCreatingSpace() const { return creating_space_; }
+  void CancelCreateSpace();
   void MoveSelection(int delta);
   uint64_t SelectedTabId() const;
   QString SearchQuery() const;
@@ -87,7 +92,7 @@ class TabSwitcherOverlay : public QWidget {
   std::function<void(uint64_t tab_id, size_t target_index)> on_reorder_tab;
   std::function<void()> on_clear_tabs;
   std::function<void(size_t space_index)> on_switch_space;
-  std::function<void()> on_create_space;
+  std::function<void(const QString& name)> on_create_space;
   std::function<void()> on_search_changed;
   std::function<void()> on_dismiss;
 
@@ -97,37 +102,63 @@ class TabSwitcherOverlay : public QWidget {
   void mousePressEvent(QMouseEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
+  void leaveEvent(QEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
 
  private:
   struct GeometryCache {
     QRect panel;
-    QRect search_box;
-    QRect essentials_area;
     QRect space_header;
     QRect clear_btn;
-    QRect new_tab_row;
+    QRect search_box;
+    QRect new_tab_btn;
+    QRect essentials_area;
     QRect list_area;
     QRect footer_area;
     QRect new_space_btn;
+    QRect space_prompt_box;
+    int visible_rows = 1;
     std::vector<QRect> essential_rects;
     std::vector<QRect> tab_rects;
+    std::vector<QRect> close_btn_rects;
     std::vector<QRect> space_dot_rects;
   };
 
   GeometryCache ComputeLayout() const;
-  void LayoutSearchInput();
+  void LayoutInputs();
+  void EnsureSelectionVisible();
+  const QPixmap& GetCachedPanelBackground(const QRect& panel);
 
   QLineEdit* search_input_ = nullptr;
+  QLineEdit* space_name_input_ = nullptr;
   bool search_active_ = false;
+  bool creating_space_ = false;
   QString space_name_;
   uint64_t active_space_id_ = 0;
   uint64_t active_tab_id_ = 0;
   uint64_t blocked_total_ = 0;
   std::vector<kin::SpaceInfo> spaces_;
+  std::vector<kin::TabGroupInfo> groups_;
   std::vector<kin::TabInfo> essentials_;
   std::vector<kin::TabInfo> regular_tabs_;
   const TabVisualMap* visuals_ = nullptr;
   int selected_index_ = 0;  // Indexes into essentials_ then regular_tabs_
+  int scroll_offset_ = 0;   // Sticky viewport offset into regular_tabs_
+
+  // Hover state
+  int hovered_tab_index_ = -1;       // Index into regular_tabs_
+  int hovered_close_index_ = -1;     // Index into regular_tabs_
+  int hovered_essential_index_ = -1; // Index into essentials_
+  int hovered_space_index_ = -1;
+  bool hovered_new_tab_ = false;
+  bool hovered_clear_ = false;
+  bool hovered_new_space_ = false;
+
+  // Cached panel glass shell for 120fps drag & hover
+  QPixmap panel_cache_;
+  QSize panel_cache_size_;
+  qint64 panel_cache_backdrop_key_ = 0;
+  QString panel_cache_theme_;
 
   // Drag-and-drop state
   bool press_active_ = false;
@@ -136,6 +167,7 @@ class TabSwitcherOverlay : public QWidget {
   QString drag_tab_title_;
   QPoint press_pos_;
   QPoint drag_pos_;
+  QRect last_drag_ghost_rect_;
   bool drop_over_essentials_ = false;
   int drop_list_index_ = -1;
 };
@@ -216,21 +248,33 @@ class KeybindsOverlay : public QWidget {
   void paintEvent(QPaintEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
 
  private:
+  struct DisplayRow {
+    bool is_header = false;
+    QString header_title;
+    int hit_index = -1;
+  };
+
   void UpdateFilter();
+  void EnsureSelectionVisible();
+  int MaxVisibleRows() const;
   QRect PanelRect() const;
 
   const kin::KeymapEngine* keymap_ = nullptr;
   QString config_path_;
   QLineEdit* input_ = nullptr;
   std::vector<kin::CommandSearchHit> hits_;
-  int selected_index_ = 0;
+  std::vector<DisplayRow> rows_;
+  int selected_row_ = 0;
+  int scroll_offset_ = 0;
 };
 
-// Native Kin Settings Overlay (`Ctrl+,` / `space ,`), dead-center.
+// Ardia-style Categorized Native Kin Settings Overlay (`Ctrl+,` / `space ,`), dead-center.
 struct SettingRow {
   QString id;
+  QString category;  // "General" | "Appearance" | "Keyboard" | "Keybindings" | "Privacy"
   QString label;
   QString description;
   QString value;
@@ -242,7 +286,11 @@ class SettingsOverlay : public QWidget {
 
   void Open(std::vector<SettingRow> rows);
   void UpdateRows(std::vector<SettingRow> rows);
+  void SetCapturingSettingId(const QString& id);
+  bool IsSearchFocused() const;
+  QLineEdit* SearchInput() const { return search_input_; }
   void MoveSelection(int delta);
+  void SwitchCategory(int delta);
   void ActivateSelected();
 
   std::function<void(const QString& setting_id)> on_activate_setting;
@@ -250,13 +298,58 @@ class SettingsOverlay : public QWidget {
 
  protected:
   void paintEvent(QPaintEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
 
  private:
   QRect PanelRect() const;
+  QRect SearchBoxRect() const;
+  int ListTopY() const;
+  int MaxVisibleRows() const;
+  void LayoutSearchInput();
+  void EnsureSelectionVisible();
+  bool IsKeybindingsCategory() const;
+  std::vector<const SettingRow*> FilteredRows() const;
 
+  QLineEdit* search_input_ = nullptr;
+  std::vector<QString> categories_ = {"General", "Appearance", "Keyboard", "Keybindings", "Privacy"};
+  int active_category_ = 0;
   std::vector<SettingRow> rows_;
   int selected_index_ = 0;
+  int scroll_offset_ = 0;
+  QString capturing_id_;
+};
+
+// 120Hz directional "Flash" Space switch transition:
+// 0ms instant cut + 22px micro-kick snap + directional cinema-shutter blur + sweeping light band.
+class SpaceTransitionOverlay : public QWidget {
+ public:
+  explicit SpaceTransitionOverlay(QWidget* parent = nullptr);
+
+  // direction = +1: moving right (new Space enters from right)
+  // direction = -1: moving left  (new Space enters from left)
+  void Start(const QPixmap& from_frame, const QPixmap& to_frame, int direction);
+  void StartWarp(const QPixmap& backdrop_frame);
+  bool IsWarping() const { return warping_; }
+  void Stop();
+
+ protected:
+  void paintEvent(QPaintEvent* event) override;
+
+ private:
+  QPixmap to_sharp_;
+  QPixmap to_blur_;
+  bool warping_ = false;
+  double warp_phase_ = 0.0;
+  double warp_fade_in_ = 0.0;
+  int direction_ = +1;
+  double s_ = 1.0;
+  double s_vel_ = 0.0;
+  double travel_scale_ = 1.0;
+  QElapsedTimer clock_;
+  qint64 last_ns_ = 0;
+  QTimer frame_timer_;
 };
 
 }  // namespace kin_preview

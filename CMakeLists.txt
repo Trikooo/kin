@@ -13,7 +13,11 @@ add_library(kin_core STATIC
     core/src/keymap_engine.cpp
     core/src/tab_space_model.cpp
     core/src/adblock_engine.cpp
+    core/src/browser_data.cpp
+    core/src/browser_importer.cpp
 )
+find_package(SQLite3 REQUIRED)
+target_link_libraries(kin_core PUBLIC SQLite::SQLite3)
 target_include_directories(kin_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core/include)
 
 if(MSVC)
