@@ -19,7 +19,8 @@ enable_media_remoting = false
 enable_remoting = false
 enable_background_mode = false
 enable_clickonce = false
-safe_browsing_mode = 0
+# SafeBrowsing telemetry is disabled at runtime in ChromeContentBrowserClient
+# (safe_browsing_mode = 0 has unresolved deps in Chromium M161).
 build_with_tflite_lib = false
 chrome_pgo_phase = 0
 

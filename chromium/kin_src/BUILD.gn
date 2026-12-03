@@ -1,0 +1,134 @@
+# Kin Browser — Top-level Chromium GN build definitions (//kin)
+
+group("kin_core") {
+  public_deps = [ "//kin/core:kin_core" ]
+}
+
+executable("kin_tests") {
+  testonly = true
+  sources = [ "tests/kin_tests.cpp" ]
+  deps = [
+    "//kin/core:kin_core",
+    "//third_party/sqlite",
+  ]
+  configs -= [
+    "//build/config/compiler:chromium_code",
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+  ]
+  configs += [ "//build/config/compiler:no_chromium_code" ]
+}
+
+executable("kin_integration_tests") {
+  testonly = true
+  cflags_cc = [ "-Wno-exit-time-destructors" ]
+  sources = [ "tests/kin_integration_tests.cc" ]
+  deps = [
+    "//base",
+    "//kin:kin_adblock",
+    "//kin/core:kin_core",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//third_party/blink/public/common",
+    "//url",
+  ]
+  configs -= [
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+  ]
+}
+
+executable("kin_adblock_bench") {
+  sources = [ "tools/kin_adblock_bench.cpp" ]
+  deps = [
+    "//kin/core:kin_core",
+    "//third_party/sqlite",
+  ]
+  configs -= [
+    "//build/config/compiler:chromium_code",
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+  ]
+  configs += [ "//build/config/compiler:no_chromium_code" ]
+}
+
+source_set("kin_adblock") {
+  cflags_cc = [ "-Wno-exit-time-destructors" ]
+  configs -= [
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+  ]
+  sources = [
+    "adblock/kin_adblock_service.cc",
+    "adblock/kin_adblock_service.h",
+    "adblock/kin_adblock_url_loader_throttle.cc",
+    "adblock/kin_adblock_url_loader_throttle.h",
+  ]
+
+  deps = [
+    "//base",
+    "//kin/core:kin_core",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//third_party/blink/public/common",
+    "//third_party/blink/public/mojom:mojom_platform_headers",
+    "//url",
+  ]
+}
+
+source_set("kin_ui") {
+  cflags_cc = [ "-Wno-exit-time-destructors" ]
+  configs -= [
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+  ]
+  sources = [
+    "ui/kin_browser_bridge.cc",
+    "ui/kin_browser_bridge.h",
+    "ui/kin_browser_controller.cc",
+    "ui/kin_browser_controller.h",
+    "ui/kin_daily_overlays.cc",
+    "ui/kin_daily_overlays.h",
+    "ui/kin_overlays.cc",
+    "ui/kin_overlays.h",
+    "ui/kin_theme.cc",
+    "ui/kin_theme.h",
+  ]
+
+  deps = [
+    "//base",
+    "//cc/paint",
+    "//chrome/browser/devtools",
+    "//chrome/browser/history",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui:browser_tabstrip",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/views/frame:browser_view_header",
+    "//chrome/common:constants",
+    "//components/download/public/common:public",
+    "//components/favicon/content",
+    "//components/history/core/browser",
+    "//components/input",
+    "//components/keyed_service/core",
+    "//components/viz/common",
+    "//content/public/browser",
+    "//kin:kin_adblock",
+    "//kin/core:kin_core",
+    "//net",
+    "//services/network/public/cpp",
+    "//skia",
+    "//ui/aura",
+    "//ui/base",
+    "//ui/base/clipboard",
+    "//ui/compositor",
+    "//ui/events",
+    "//ui/gfx",
+    "//ui/views",
+    "//ui/views/controls/webview",
+    "//url",
+  ]
+}

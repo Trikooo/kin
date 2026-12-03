@@ -1,0 +1,55 @@
+diff --git i/chrome/browser/first_run/first_run.cc w/chrome/browser/first_run/first_run.cc
+index 0710daf37f..cc15c52f68 100644
+--- i/chrome/browser/first_run/first_run.cc
++++ w/chrome/browser/first_run/first_run.cc
+@@ -361,15 +361,17 @@ void RegisterProfilePrefs(
+ }
+ 
+ bool IsChromeFirstRun() {
++  // Kin Browser: disable Google First-Run welcome & sign-in promo flow.
+   if (g_first_run == internal::FIRST_RUN_UNKNOWN) {
+     const base::CommandLine* command_line =
+         base::CommandLine::ForCurrentProcess();
+-    g_first_run = internal::DetermineFirstRunState(
++    (void)internal::DetermineFirstRunState(
+         IsFirstRunSentinelPresent(),
+         command_line->HasSwitch(switches::kForceFirstRun),
+-        command_line->HasSwitch(switches::kNoFirstRun));
++        /*no_first_run=*/true);
++    g_first_run = internal::FIRST_RUN_FALSE;
+   }
+-  return g_first_run == internal::FIRST_RUN_TRUE;
++  return false;
+ }
+ 
+ #if BUILDFLAG(IS_MAC)
+diff --git i/chrome/browser/metrics/chrome_metrics_service_accessor.cc w/chrome/browser/metrics/chrome_metrics_service_accessor.cc
+index 106439aed2..6c48752617 100644
+--- i/chrome/browser/metrics/chrome_metrics_service_accessor.cc
++++ w/chrome/browser/metrics/chrome_metrics_service_accessor.cc
+@@ -56,7 +56,11 @@ bool ChromeMetricsServiceAccessor::IsMetricsAndCrashReportingEnabled(
+     return false;
+   }
+ 
+-  return IsMetricsReportingEnabled(local_state);
++  // Kin Browser: disable UMA/metrics upload unconditionally.
++  if (local_state) {
++    return false;
++  }
++  return false;
+ }
+ 
+ // static
+diff --git i/components/search_engines/template_url_prepopulate_data.cc w/components/search_engines/template_url_prepopulate_data.cc
+index 24e8f47c00..b4c7a7cbea 100644
+--- i/components/search_engines/template_url_prepopulate_data.cc
++++ w/components/search_engines/template_url_prepopulate_data.cc
+@@ -295,7 +295,7 @@ std::unique_ptr<TemplateURLData> GetPrepopulatedFallbackSearch(
+     const std::vector<raw_ptr<const PrepopulatedEngine>>&
+         regional_prepopulated_engines) {
+   return PrepopulatedEngineToTemplateURLData(
+-      FindPrepopulatedEngineInternal(regional_prepopulated_engines, google.id,
++      FindPrepopulatedEngineInternal(regional_prepopulated_engines, duckduckgo.id,
+                                      /*use_first_as_fallback=*/true));
+ }
+ 

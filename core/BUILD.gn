@@ -1,4 +1,4 @@
-# Chromium GN target for kin_core (drop into src/kin/core/BUILD.gn)
+# Chromium GN target for kin_core (linked into //kin/core)
 
 source_set("kin_core") {
   public = [
@@ -24,6 +24,16 @@ source_set("kin_core") {
     "src/tab_space_model.cpp",
     "src/when_expr.cpp",
   ]
+
+  deps = [ "//third_party/sqlite" ]
+  include_dirs = [ "//third_party/sqlite" ]
+
+  configs -= [
+    "//build/config/compiler:chromium_code",
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+  ]
+  configs += [ "//build/config/compiler:no_chromium_code" ]
 
   public_configs = [ ":kin_core_config" ]
 }

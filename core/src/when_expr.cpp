@@ -1,8 +1,14 @@
 #include "kin/when_expr.h"
 
 #include <cctype>
-#include <regex>
+#include <cerrno>
+#include <cstdlib>
 #include <vector>
+#if defined(_WIN32)
+#include <regex>
+#else
+#include <regex.h>
+#endif
 
 namespace kin {
 
@@ -140,6 +146,36 @@ bool ValuesEqual(const ContextValue& a, const ContextValue& b) {
 
 }  // namespace
 
+#if !defined(_WIN32)
+struct PosixRegex {
+  regex_t re{};
+  bool compiled = false;
+
+  PosixRegex() = default;
+  ~PosixRegex() {
+    if (compiled) regfree(&re);
+  }
+  PosixRegex(const PosixRegex&) = delete;
+  PosixRegex& operator=(const PosixRegex&) = delete;
+
+  bool Compile(const std::string& pattern) {
+    if (compiled) {
+      regfree(&re);
+      compiled = false;
+    }
+    if (regcomp(&re, pattern.c_str(), REG_EXTENDED | REG_NOSUB) == 0) {
+      compiled = true;
+      return true;
+    }
+    return false;
+  }
+
+  bool Search(const std::string& target) const {
+    return compiled && regexec(&re, target.c_str(), 0, nullptr, 0) == 0;
+  }
+};
+#endif
+
 struct WhenExpr::Node {
   enum class Kind { kLitBool, kLitInt, kLitString, kIdent, kNot, kAnd, kOr, kEq, kNeq, kRegex, kIn };
   Kind kind = Kind::kLitBool;
@@ -147,7 +183,11 @@ struct WhenExpr::Node {
   std::string ident;
   std::unique_ptr<Node> lhs;
   std::unique_ptr<Node> rhs;
+#if defined(_WIN32)
   std::optional<std::regex> compiled_regex;
+#else
+  std::unique_ptr<PosixRegex> compiled_regex;
+#endif
 
   ContextValue EvalValue(const EvalContext& ctx, bool as_rhs_bareword = false) const {
     switch (kind) {
@@ -187,9 +227,13 @@ struct WhenExpr::Node {
       case Kind::kNeq:
         return !ValuesEqual(lhs->EvalValue(ctx, false), rhs->EvalValue(ctx, true));
       case Kind::kRegex: {
-        if (!compiled_regex.has_value()) return false;
+        if (!compiled_regex) return false;
         std::string target = AsString(lhs->EvalValue(ctx, false));
+#if defined(_WIN32)
         return std::regex_search(target, *compiled_regex);
+#else
+        return compiled_regex->Search(target);
+#endif
       }
       case Kind::kIn: {
         std::string needle = AsString(lhs->EvalValue(ctx, false));
@@ -285,12 +329,21 @@ class Parser {
           Fail("Regex operator '=~' expects a string pattern", op_col);
           return nullptr;
         }
+#if defined(_WIN32)
         try {
           node->compiled_regex = std::regex(pattern, std::regex::ECMAScript);
         } catch (const std::regex_error&) {
           Fail("Invalid regex pattern: " + pattern, op_col);
           return nullptr;
         }
+#else
+        auto pre = std::make_unique<PosixRegex>();
+        if (!pre->Compile(pattern)) {
+          Fail("Invalid regex pattern: " + pattern, op_col);
+          return nullptr;
+        }
+        node->compiled_regex = std::move(pre);
+#endif
       }
       node->lhs = std::move(left);
       node->rhs = std::move(right);
@@ -333,7 +386,14 @@ class Parser {
     if (tok.kind == TokKind::kInt) {
       auto node = std::make_unique<WhenExpr::Node>();
       node->kind = WhenExpr::Node::Kind::kLitInt;
-      node->lit = static_cast<int64_t>(std::stoll(tok.text));
+      char* end = nullptr;
+      errno = 0;
+      long long val = std::strtoll(tok.text.c_str(), &end, 10);
+      if (errno == ERANGE || end != tok.text.c_str() + tok.text.size()) {
+        Fail("Invalid integer literal '" + tok.text + "'", tok.col);
+        return nullptr;
+      }
+      node->lit = static_cast<int64_t>(val);
       Advance();
       return node;
     }

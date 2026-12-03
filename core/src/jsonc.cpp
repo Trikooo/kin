@@ -1,6 +1,7 @@
 #include "kin/jsonc.h"
 
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <sstream>
 
@@ -163,13 +164,26 @@ class JsoncParser {
       while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(Peek()))) Advance();
     }
     std::string num(src_.substr(start, pos_ - start));
-    try {
-      if (is_float) return JsonValue(std::stod(num));
-      return JsonValue(static_cast<int64_t>(std::stoll(num)));
-    } catch (...) {
+    if (num.empty() || num == "-") {
       Fail("Invalid number: " + num);
       return nullptr;
     }
+    errno = 0;
+    char* end = nullptr;
+    if (is_float) {
+      double d = std::strtod(num.c_str(), &end);
+      if (errno == ERANGE || end != num.c_str() + num.size()) {
+        Fail("Invalid number: " + num);
+        return nullptr;
+      }
+      return JsonValue(d);
+    }
+    long long v = std::strtoll(num.c_str(), &end, 10);
+    if (errno == ERANGE || end != num.c_str() + num.size()) {
+      Fail("Invalid number: " + num);
+      return nullptr;
+    }
+    return JsonValue(static_cast<int64_t>(v));
   }
 
   JsonValue ParseArray() {

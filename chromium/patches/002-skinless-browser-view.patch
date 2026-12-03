@@ -1,0 +1,195 @@
+diff --git i/chrome/browser/ui/views/frame/BUILD.gn w/chrome/browser/ui/views/frame/BUILD.gn
+index 41dec51267..c54d4c5bd9 100644
+--- i/chrome/browser/ui/views/frame/BUILD.gn
++++ w/chrome/browser/ui/views/frame/BUILD.gn
+@@ -816,6 +816,7 @@ source_set("browser_view") {
+     "//chrome/browser/sync",
+     "//chrome/browser/themes",
+     "//chrome/browser/translate",
++    "//kin:kin_ui",
+     "//chrome/browser/ui:accelerator_table",
+     "//chrome/browser/ui:browser_actions",
+     "//chrome/browser/ui:browser_command_controller",
+diff --git i/chrome/browser/ui/views/frame/browser_frame_view_layout_linux.cc w/chrome/browser/ui/views/frame/browser_frame_view_layout_linux.cc
+index ff33d202a1..507353dc6c 100644
+--- i/chrome/browser/ui/views/frame/browser_frame_view_layout_linux.cc
++++ w/chrome/browser/ui/views/frame/browser_frame_view_layout_linux.cc
+@@ -74,5 +74,8 @@ gfx::Insets BrowserFrameViewLayoutLinux::RestoredFrameEdgeInsets() const {
+ }
+ 
+ int BrowserFrameViewLayoutLinux::NonClientExtraTopThickness() const {
++  if (!delegate_->IsTabStripVisible() && !delegate_->ShouldShowWindowTitle()) {
++    return 0;
++  }
+   return delegate_->IsTabStripVisible() ? 0 : kExtraTopBorder;
+ }
+diff --git i/chrome/browser/ui/views/frame/browser_view.cc w/chrome/browser/ui/views/frame/browser_view.cc
+index 76f456b085..2e7f1227b6 100644
+--- i/chrome/browser/ui/views/frame/browser_view.cc
++++ w/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ 
++#include "kin/ui/kin_browser_bridge.h"
++
+ #include <stdint.h>
+ 
+ #include <algorithm>
+@@ -893,6 +895,11 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+ }
+ 
+ BrowserView::~BrowserView() {
++  if (kin_bridge_) {
++    kin_bridge_->DetachFromBrowserView();
++    kin_bridge_.reset();
++  }
++
+   // Remove the layout manager to avoid dangling. This needs to be earlier than
+   // other cleanups that destroy views referenced in the layout manager.
+   SetLayoutManager(nullptr);
+@@ -1213,7 +1220,16 @@ bool BrowserView::ShouldDrawTabStrokes() const {
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+ }
+ 
++bool BrowserView::IsKinSkinlessMode() const {
++  return browser_ &&
++         browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
++         !base::CommandLine::ForCurrentProcess()->HasSwitch("kin-show-chrome");
++}
++
+ bool BrowserView::ShouldDrawTabStrip() const {
++  if (IsKinSkinlessMode()) {
++    return false;
++  }
+   // Return false if this window does not normally display a tabstrip or if the
+   // tabstrip is currently hidden, e.g. because we're in fullscreen.
+   if (!WindowFeatureController::From(browser_)->SupportsWindowFeature(
+@@ -2923,6 +2939,9 @@ void BrowserView::MaybeShowReadingListInSidePanelIPH() {
+ }
+ 
+ bool BrowserView::IsBookmarkBarVisible() const {
++  if (IsKinSkinlessMode()) {
++    return false;
++  }
+   if (!WindowFeatureController::From(browser_)->SupportsWindowFeature(
+           WindowFeatureController::WindowFeature::kFeatureBookmarkBar)) {
+     return false;
+@@ -2961,6 +2980,9 @@ void BrowserView::DisableTabStripEditingForTesting() {
+ }
+ 
+ bool BrowserView::IsToolbarVisible() const {
++  if (IsKinSkinlessMode()) {
++    return false;
++  }
+ #if BUILDFLAG(IS_MAC)
+   // Immersive full screen makes it possible to display the toolbar when
+   // kShowFullscreenToolbar is not set.
+@@ -3118,6 +3140,14 @@ void BrowserView::ShowAppMenu() {
+ 
+ content::KeyboardEventProcessingResult BrowserView::PreHandleKeyboardEvent(
+     const NativeWebKeyboardEvent& event) {
++  if (kin_bridge_) {
++    content::KeyboardEventProcessingResult kin_result =
++        kin_bridge_->PreHandleKeyboardEvent(event);
++    if (kin_result != content::KeyboardEventProcessingResult::NOT_HANDLED) {
++      return kin_result;
++    }
++  }
++
+   if ((event.GetType() != blink::WebInputEvent::Type::kRawKeyDown) &&
+       (event.GetType() != blink::WebInputEvent::Type::kKeyUp)) {
+     return content::KeyboardEventProcessingResult::NOT_HANDLED;
+@@ -4836,6 +4866,10 @@ void BrowserView::Layout(PassKey) {
+ 
+   LayoutSuperclass<views::View>(this);
+ 
++  if (kin_bridge_) {
++    kin_bridge_->LayoutOverlays(GetLocalBounds());
++  }
++
+   // TODO(jamescook): Why was this in the middle of layout code?
+   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
+   GetFrameView()->UpdateMinimumSize();
+@@ -5116,6 +5150,11 @@ void BrowserView::AddedToWidget() {
+           views::features::kSkipRedundantSetNativeThemeUpdate)) {
+     FrameColorsChanged();
+   }
++
++  if (IsKinSkinlessMode()) {
++    kin_bridge_ = std::make_unique<kin_ui::KinBrowserBridge>(this);
++    kin_bridge_->AttachToBrowserView();
++  }
+ }
+ 
+ void BrowserView::RemovedFromWidget() {
+diff --git i/chrome/browser/ui/views/frame/browser_view.h w/chrome/browser/ui/views/frame/browser_view.h
+index 20685dae8c..f8b7eb1505 100644
+--- i/chrome/browser/ui/views/frame/browser_view.h
++++ w/chrome/browser/ui/views/frame/browser_view.h
+@@ -120,6 +120,10 @@ namespace version_info {
+ enum class Channel;
+ }
+ 
++namespace kin_ui {
++class KinBrowserBridge;
++}
++
+ namespace views {
+ class LabelButton;
+ class NativeViewHost;
+@@ -165,6 +169,10 @@ class BrowserView : public BrowserWindow,
+   }
+   BrowserWidget* browser_widget() const { return browser_widget_.get(); }
+ 
++  // Kin Browser: zero persistent chrome & native modal/overlay shell bridge.
++  bool IsKinSkinlessMode() const;
++  kin_ui::KinBrowserBridge* kin_bridge() const { return kin_bridge_.get(); }
++
+   // Returns a pointer to the BrowserView* interface implementation (an
+   // instance of this object, typically) for a given native window, or null if
+   // there is no such association.
+@@ -1251,6 +1259,9 @@ class BrowserView : public BrowserWindow,
+   // The handler responsible for showing autofill bubbles.
+   std::unique_ptr<autofill::AutofillBubbleHandler> autofill_bubble_handler_;
+ 
++  // Kin Browser: modal input, Spaces/Tabs bridge, and native Views overlays.
++  std::unique_ptr<kin_ui::KinBrowserBridge> kin_bridge_;
++
+   // The scrim view that covers the browser window when a window-modal dialog is
+   // showing.
+   // This is currently not used on macOS where the platform draws a native
+diff --git i/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc w/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
+index 774233ee32..0cd1122668 100644
+--- i/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
++++ w/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
+@@ -495,6 +495,9 @@ ui::ImageModel OpaqueBrowserFrameView::GetFaviconForTabIconView() {
+ // OpaqueBrowserFrameView, OpaqueBrowserFrameViewLayoutDelegate implementation:
+ 
+ bool OpaqueBrowserFrameView::ShouldShowWindowIcon() const {
++  if (GetBrowserView() && GetBrowserView()->IsKinSkinlessMode()) {
++    return false;
++  }
+   views::WidgetDelegate* delegate = browser_widget()->widget_delegate();
+   return GetShowWindowTitleBar() && delegate &&
+          delegate->ShouldShowWindowIcon() &&
+@@ -502,6 +505,9 @@ bool OpaqueBrowserFrameView::ShouldShowWindowIcon() const {
+ }
+ 
+ bool OpaqueBrowserFrameView::ShouldShowWindowTitle() const {
++  if (GetBrowserView() && GetBrowserView()->IsKinSkinlessMode()) {
++    return false;
++  }
+   // |delegate| may be null if called from callback of InputMethodChanged while
+   // a window is being destroyed.
+   // See more discussion at http://crosbug.com/8958
+@@ -531,6 +537,9 @@ gfx::Size OpaqueBrowserFrameView::GetBrowserViewMinimumSize() const {
+ }
+ 
+ bool OpaqueBrowserFrameView::ShouldShowCaptionButtons() const {
++  if (GetBrowserView() && GetBrowserView()->IsKinSkinlessMode()) {
++    return false;
++  }
+   return GetShowWindowTitleBar();
+ }
+ 
