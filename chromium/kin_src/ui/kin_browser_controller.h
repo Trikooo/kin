@@ -144,6 +144,9 @@ class KinBrowserController : public TabStripModelObserver,
   void RefreshTabFavicon(uint64_t tab_id, content::WebContents* contents);
 
   // Navigation, JS injection & focus restoration
+  static bool IsEmptyTabUrl(const std::string& url);
+  bool IsActiveSpaceEmpty() const;
+  void UpdateEmptyState(bool open_palette_if_empty);
   void NavigateActiveOrNew(const std::string& url, bool new_tab);
   void OpenInternalPage(const std::string& chrome_url);
   void RunInIsolatedWorld(content::WebContents* wc, const std::string& js);
@@ -224,6 +227,7 @@ class KinBrowserController : public TabStripModelObserver,
   SkBitmap last_viewport_snapshot_;
 
   // Native Views overlays (owned by BrowserView's view hierarchy)
+  raw_ptr<KinEmptyBackdropView> empty_backdrop_ = nullptr;
   raw_ptr<KinSpaceTransitionOverlay> space_transition_ = nullptr;
   raw_ptr<KinHudLayer> hud_ = nullptr;
   raw_ptr<KinTabSwitcherOverlay> tab_switcher_ = nullptr;

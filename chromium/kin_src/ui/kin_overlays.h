@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "kin/keymap_engine.h"
@@ -33,7 +34,31 @@ class KinTextfield : public views::Textfield {
   ~KinTextfield() override;
 
   void ApplyKinColors();
+  // Focuses the field while discarding any trailing char event from the
+  // opening shortcut key (e.g. 't', 'l', 's', '?') on Wayland/Ozone.
+  void FocusWithoutLeakingChar();
   void OnThemeChanged() override;
+  void OnPaint(gfx::Canvas* canvas) override;
+  void OnKeyEvent(ui::KeyEvent* event) override;
+  void InsertChar(const ui::KeyEvent& event) override;
+
+ private:
+  void ClearOpeningCharSuppression();
+
+  bool suppress_opening_char_ = false;
+  base::TimeTicks suppress_deadline_;
+  base::WeakPtrFactory<KinTextfield> weak_factory_{this};
+};
+
+// ============================================================================
+// KinEmptyBackdropView — Full-viewport themed canvas when no real tab is open
+// ============================================================================
+class KinEmptyBackdropView : public views::View {
+  METADATA_HEADER(KinEmptyBackdropView, views::View)
+ public:
+  KinEmptyBackdropView();
+  ~KinEmptyBackdropView() override;
+
   void OnPaint(gfx::Canvas* canvas) override;
 };
 
@@ -215,11 +240,9 @@ class KinCtrlTabSwitcherOverlay : public views::View {
                  const TabVisualMap& visuals,
                  int delta);
   void Step(int delta);
-  bool IsNewTabSelected() const;
   uint64_t SelectedTabId() const;
 
   std::function<void(uint64_t tab_id)> on_commit_tab;
-  std::function<void()> on_commit_new_tab;
   std::function<void()> on_cancel;
 
   void Layout(PassKey) override;

@@ -344,6 +344,45 @@ void DrawKinPanel(gfx::Canvas* canvas,
   }
 }
 
+void DrawKinEmptyBackdrop(gfx::Canvas* canvas, const gfx::Rect& bounds) {
+  if (!canvas || bounds.IsEmpty()) return;
+  const auto& th = KinTheme::Current();
+  const gfx::RectF rf(bounds);
+
+  // 1. Opaque themed base matching KinTheme::Current() (Dark / Slate / Graphite)
+  const SkColor base = SkColorSetRGB(
+      static_cast<uint8_t>(std::max(0, static_cast<int>(SkColorGetR(th.surface_bg)) - 5)),
+      static_cast<uint8_t>(std::max(0, static_cast<int>(SkColorGetG(th.surface_bg)) - 5)),
+      static_cast<uint8_t>(std::max(0, static_cast<int>(SkColorGetB(th.surface_bg)) - 5)));
+  canvas->FillRect(bounds, base);
+
+  // 2. Subtle atmospheric radial vignette behind Command Bar anchor
+  {
+    const float cx = rf.x() + rf.width() * 0.5f;
+    const float cy = rf.y() + rf.height() * 0.36f;
+    const float rad = std::max(rf.width(), rf.height()) * 0.65f;
+    SkColor4f colors[2] = {
+        SkColor4f::FromColor(SkColorSetA(th.accent, 14)),
+        SkColor4f::FromColor(SkColorSetA(th.accent, 0)),
+    };
+    cc::PaintFlags glow;
+    glow.setStyle(cc::PaintFlags::kFill_Style);
+    glow.setShader(cc::PaintShader::MakeRadialGradient(
+        SkPoint::Make(cx, cy), rad, colors, nullptr, 2, SkTileMode::kClamp));
+    canvas->DrawRect(rf, glow);
+  }
+
+  // 3. Matching tactile micro-grain texture
+  {
+    cc::PaintFlags noise;
+    noise.setAntiAlias(false);
+    noise.setStyle(cc::PaintFlags::kFill_Style);
+    noise.setAlphaf(th.noise_opacity * 0.85f);
+    noise.setShader(GetNoiseShader());
+    canvas->DrawRect(rf, noise);
+  }
+}
+
 void DrawKinButtonShell(gfx::Canvas* canvas,
                         const gfx::Rect& rect,
                         KinButtonVariant variant,

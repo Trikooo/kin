@@ -486,6 +486,8 @@ void KinBrowserController::AttachToBrowserView() {
   kin_adblock::KinAdblockService::GetInstance()->EnsureInitialized();
 
   // Add native Views overlays directly into BrowserView above web contents.
+  empty_backdrop_ =
+      browser_view_->AddChildView(std::make_unique<KinEmptyBackdropView>());
   space_transition_ =
       browser_view_->AddChildView(std::make_unique<KinSpaceTransitionOverlay>());
   hud_ = browser_view_->AddChildView(std::make_unique<KinHudLayer>());
@@ -519,12 +521,6 @@ void KinBrowserController::AttachToBrowserView() {
     ctrl_tab_switcher_->SetVisible(false);
     if (const auto* cur = tab_model_.ActiveTab()) CaptureTabThumbnail(cur->id);
     ActivateKinTab(tab_id);
-  };
-  ctrl_tab_switcher_->on_commit_new_tab = [this]() {
-    ctrl_tab_active_ = false;
-    ctrl_tab_switcher_->SetVisible(false);
-    if (const auto* cur = tab_model_.ActiveTab()) CaptureTabThumbnail(cur->id);
-    ExecuteCommand("palette.open");
   };
   ctrl_tab_switcher_->on_cancel = [this]() {
     ctrl_tab_active_ = false;
@@ -563,14 +559,18 @@ void KinBrowserController::AttachToBrowserView() {
   };
   tab_switcher_->on_clear_tabs = [this]() {
     auto removed = tab_model_.ClearRegularTabsInActiveSpace();
+    auto* tsm = browser_view_->browser()->GetTabStripModel();
     for (uint64_t id : removed) {
       if (auto* wc = WebContentsForKinTab(id)) {
-        auto* tsm = browser_view_->browser()->GetTabStripModel();
         int idx = tsm->GetIndexOfWebContents(wc);
         if (idx != TabStripModel::kNoTab && tsm->count() > 1) {
           syncing_tab_strip_ = true;
           tsm->CloseWebContentsAt(idx, TabCloseTypes::CLOSE_NONE);
           syncing_tab_strip_ = false;
+        } else if (idx != TabStripModel::kNoTab) {
+          wc->GetController().LoadURL(GURL("about:blank"), content::Referrer(),
+                                      ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
+                                      std::string());
         }
         kin_id_by_wc_.erase(wc);
       }
@@ -580,6 +580,11 @@ void KinBrowserController::AttachToBrowserView() {
     tab_switcher_->Refresh(tab_model_, tab_visuals_);
     hud_->ShowToast(u"Cleared unpinned tabs");
     ScheduleSessionSave();
+    if (IsActiveSpaceEmpty()) {
+      mode_.DismissOverlay();
+      if (mode_.overlay() != kin::OverlayKind::kNone) mode_.DismissOverlay();
+      UpdateEmptyState(/*open_palette_if_empty=*/true);
+    }
   };
   tab_switcher_->on_switch_space = [this](size_t idx) {
     SwitchToSpaceAnimated(idx, 0);
@@ -629,10 +634,17 @@ void KinBrowserController::AttachToBrowserView() {
   };
   palette_->on_execute = [this](const kin::PaletteResult& res, bool new_tab) {
     mode_.DismissOverlay();
-    SyncOverlayVisibility();
     ExecutePaletteResult(res, new_tab);
+    SyncOverlayVisibility();
   };
   palette_->on_dismiss = [this]() {
+    if (IsActiveSpaceEmpty()) {
+      // In empty state, keep the Command Bar open as the user's launch surface.
+      if (!palette_->Query().empty()) {
+        palette_->Open(u"", /*edit_current_url_mode=*/false);
+      }
+      return;
+    }
     mode_.DismissOverlay();
     SyncOverlayVisibility();
   };
@@ -847,9 +859,9 @@ void KinBrowserController::DetachFromBrowserView() {
 
 void KinBrowserController::LayoutOverlays(const gfx::Rect& bounds) {
   if (!attached_) return;
-  views::View* all[] = {space_transition_, hud_,        tab_switcher_,
-                        ctrl_tab_switcher_, palette_,   keybinds_overlay_,
-                        settings_overlay_, history_overlay_,
+  views::View* all[] = {empty_backdrop_,   space_transition_, hud_,
+                        tab_switcher_,     ctrl_tab_switcher_, palette_,
+                        keybinds_overlay_, settings_overlay_,  history_overlay_,
                         downloads_overlay_, onboarding_overlay_,
                         context_menu_};
   for (auto* v : all) {
@@ -860,9 +872,9 @@ void KinBrowserController::LayoutOverlays(const gfx::Rect& bounds) {
 
 void KinBrowserController::BringOverlaysToFront() {
   if (!attached_ || !browser_view_) return;
-  views::View* order[] = {space_transition_, hud_,        tab_switcher_,
-                          ctrl_tab_switcher_, palette_,   keybinds_overlay_,
-                          settings_overlay_, history_overlay_,
+  views::View* order[] = {empty_backdrop_,   space_transition_, hud_,
+                          tab_switcher_,     ctrl_tab_switcher_, palette_,
+                          keybinds_overlay_, settings_overlay_,  history_overlay_,
                           downloads_overlay_, onboarding_overlay_,
                           context_menu_};
   for (auto* v : order) {
@@ -992,10 +1004,12 @@ void KinBrowserController::InitSpacesAndBridgeExistingTabs() {
     if (parsed.ok()) {
       std::string err;
       if (tab_model_.FromJson(*parsed.value, &err)) {
-        // Strip any legacy kin://start tabs
+        // Strip any legacy kin://start or blank/NTP placeholder tabs
         std::vector<uint64_t> legacy;
         for (const auto& t : tab_model_.tabs()) {
-          if (t.url == "kin://start" || t.url.rfind("https://kin.local", 0) == 0) {
+          if (t.url == "kin://start" ||
+              t.url.rfind("https://kin.local", 0) == 0 ||
+              IsEmptyTabUrl(t.url)) {
             legacy.push_back(t.id);
           }
         }
@@ -1014,15 +1028,24 @@ void KinBrowserController::InitSpacesAndBridgeExistingTabs() {
     }
   }
 
-  // Register any tabs already in Chromium's TabStripModel
+  // Register any real (non-blank/non-NTP) tabs already in Chromium's TabStripModel
   auto* tsm = browser_view_->browser()->GetTabStripModel();
   for (int i = 0; i < tsm->count(); ++i) {
     content::WebContents* wc = tsm->GetWebContentsAt(i);
-    if (wc && KinTabForWebContents(wc) == 0) {
-      RegisterWebContentsTab(wc, std::nullopt, i == tsm->active_index());
+    if (!wc || KinTabForWebContents(wc) != 0) continue;
+    const std::string url = wc->GetVisibleURL().spec();
+    if (IsEmptyTabUrl(url)) {
+      if (url != "about:blank") {
+        wc->GetController().LoadURL(GURL("about:blank"), content::Referrer(),
+                                    ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
+                                    std::string());
+      }
+      continue;
     }
+    RegisterWebContentsTab(wc, std::nullopt, i == tsm->active_index());
   }
   ObserveActiveWebContents();
+  UpdateEmptyState(/*open_palette_if_empty=*/true);
   ScheduleSessionSave();
 }
 
@@ -1103,15 +1126,26 @@ void KinBrowserController::CloseKinTab(uint64_t tab_id) {
     kin_id_by_wc_.erase(wc);
     wc_by_kin_id_.erase(tab_id);
     if (idx != TabStripModel::kNoTab) {
-      syncing_tab_strip_ = true;
-      tsm->CloseWebContentsAt(idx, TabCloseTypes::CLOSE_USER_GESTURE);
-      syncing_tab_strip_ = false;
+      if (tsm->count() > 1) {
+        syncing_tab_strip_ = true;
+        tsm->CloseWebContentsAt(idx, TabCloseTypes::CLOSE_USER_GESTURE);
+        syncing_tab_strip_ = false;
+      } else {
+        // Keep the browser window alive with a hidden blank placeholder;
+        // UpdateEmptyState() covers it with the themed canvas + `t` modal.
+        wc->GetController().LoadURL(GURL("about:blank"), content::Referrer(),
+                                    ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
+                                    std::string());
+      }
     }
   }
   tab_visuals_.erase(tab_id);
   tab_model_.CloseTab(tab_id);
   if (const auto* active = tab_model_.ActiveTab()) {
     ActivateKinTab(active->id);
+    UpdateEmptyState(/*open_palette_if_empty=*/false);
+  } else {
+    UpdateEmptyState(/*open_palette_if_empty=*/true);
   }
   ScheduleSessionSave();
 }
@@ -1186,9 +1220,19 @@ void KinBrowserController::OnTabStripModelChanged(
   if (!attached_) return;
   if (change.type() == TabStripModelChange::kInserted && !syncing_tab_strip_) {
     for (const auto& contents : change.GetInsert()->contents) {
+      const std::string url = contents.contents->GetVisibleURL().spec();
+      if (IsEmptyTabUrl(url)) {
+        if (url != "about:blank") {
+          contents.contents->GetController().LoadURL(
+              GURL("about:blank"), content::Referrer(),
+              ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
+        }
+        continue;
+      }
       RegisterWebContentsTab(contents.contents, std::nullopt,
                              contents.contents == selection.new_contents);
     }
+    UpdateEmptyState(/*open_palette_if_empty=*/true);
   } else if (change.type() == TabStripModelChange::kRemoved &&
              !syncing_tab_strip_) {
     for (const auto& contents : change.GetRemove()->contents) {
@@ -1430,18 +1474,62 @@ void KinBrowserController::RestoreFocusToWebContentsNoTabReason() {
   }
 }
 
+// static
+bool KinBrowserController::IsEmptyTabUrl(const std::string& url) {
+  return url.empty() || url == "about:blank" || url == "chrome://newtab" ||
+         url == "chrome://newtab/" || url == "chrome://new-tab-page" ||
+         url == "chrome://new-tab-page/";
+}
+
+bool KinBrowserController::IsActiveSpaceEmpty() const {
+  return tab_model_.TabsInActiveSpace().empty();
+}
+
+void KinBrowserController::UpdateEmptyState(bool open_palette_if_empty) {
+  if (!attached_ || !empty_backdrop_) return;
+  const bool empty = IsActiveSpaceEmpty();
+  empty_backdrop_->SetVisible(empty);
+  if (empty) {
+    empty_backdrop_->SchedulePaint();
+    const auto* cmd = base::CommandLine::ForCurrentProcess();
+    const bool has_cli_overlay = cmd && cmd->HasSwitch("kin-open-overlay");
+    if (open_palette_if_empty && !has_cli_overlay &&
+        mode_.overlay() == kin::OverlayKind::kNone) {
+      mode_.OpenOverlay(kin::OverlayKind::kCommandPalette, true);
+      palette_->Open(u"", /*edit_current_url_mode=*/false);
+      SyncOverlayVisibility();
+    } else {
+      BringOverlaysToFront();
+    }
+  }
+}
+
 void KinBrowserController::NavigateActiveOrNew(const std::string& url,
                                                bool new_tab) {
   GURL gurl(url);
   if (!gurl.is_valid()) return;
   auto* wc = ActiveWebContents();
-  if (new_tab || !wc) {
-    chrome::AddAndReturnTabAt(browser_view_->browser(), gurl, -1,
-                              /*foreground=*/true);
+  const bool reuse_placeholder =
+      wc && (IsActiveSpaceEmpty() || KinTabForWebContents(wc) == 0 ||
+             IsEmptyTabUrl(wc->GetVisibleURL().spec()));
+  if ((new_tab && !reuse_placeholder) || !wc) {
+    wc = chrome::AddAndReturnTabAt(browser_view_->browser(), gurl, -1,
+                                   /*foreground=*/true);
+    if (wc && KinTabForWebContents(wc) == 0) {
+      RegisterWebContentsTab(wc, std::nullopt, /*activate=*/true);
+    }
   } else {
     wc->GetController().LoadURL(gurl, content::Referrer(),
                                 ui::PAGE_TRANSITION_TYPED, std::string());
+    if (KinTabForWebContents(wc) == 0) {
+      uint64_t tid =
+          tab_model_.OpenTab(FormatDomain(url), url, /*activate=*/true);
+      wc_by_kin_id_[tid] = wc;
+      kin_id_by_wc_[wc] = tid;
+    }
   }
+  UpdateEmptyState(/*open_palette_if_empty=*/false);
+  ScheduleSessionSave();
 }
 
 void KinBrowserController::OpenInternalPage(const std::string& chrome_url) {
@@ -1465,6 +1553,14 @@ void KinBrowserController::SyncOverlayVisibility() {
 
   switch (mode_.overlay()) {
     case kin::OverlayKind::kNone:
+      if (IsActiveSpaceEmpty()) {
+        // Empty state always presents the `t` Command Bar on the themed canvas.
+        mode_.OpenOverlay(kin::OverlayKind::kCommandPalette, true);
+        hide_others(palette_);
+        palette_->Open(u"", /*edit_current_url_mode=*/false);
+        if (empty_backdrop_) empty_backdrop_->SetVisible(true);
+        break;
+      }
       RestoreFocusToWebContentsNoTabReason();
       hide_others(nullptr);
       break;
@@ -1481,7 +1577,6 @@ void KinBrowserController::SyncOverlayVisibility() {
     case kin::OverlayKind::kCommandPalette:
       hide_others(palette_);
       palette_->SetVisible(true);
-      palette_->Input()->RequestFocus();
       break;
     case kin::OverlayKind::kKeybinds:
       hide_others(keybinds_overlay_);
@@ -1831,6 +1926,7 @@ void KinBrowserController::ApplySettingToggle(const std::string& id) {
   if (id == "theme") {
     std::string name = KinTheme::CyclePreset();
     hud_->ShowToast(u"Theme: " + base::UTF8ToUTF16(name));
+    if (empty_backdrop_) empty_backdrop_->SchedulePaint();
     browser_view_->SchedulePaint();
   } else if (id == "tab_layout") {
     tab_model_.ToggleTabLayout();
@@ -2038,14 +2134,25 @@ void KinBrowserController::SwitchToSpaceAnimated(size_t target_index,
 
   auto finish_switch = [this](size_t tgt, int anim_dir, SkBitmap from_bmp) {
     if (!tab_model_.SwitchSpaceByIndex(tgt)) return;
-    if (const auto* next_tab = tab_model_.ActiveTab()) {
-      ActivateKinTab(next_tab->id);
-    }
-
     if (const auto* nsp = tab_model_.ActiveSpace(); nsp && hud_) {
       hud_->ShowToast(u"Space: " + base::UTF8ToUTF16(nsp->name), 1600, false);
     }
     ScheduleSessionSave();
+
+    if (IsActiveSpaceEmpty()) {
+      if (space_transition_) space_transition_->Stop();
+      UpdateEmptyState(/*open_palette_if_empty=*/true);
+      return;
+    }
+
+    if (const auto* next_tab = tab_model_.ActiveTab()) {
+      ActivateKinTab(next_tab->id);
+    }
+    UpdateEmptyState(/*open_palette_if_empty=*/false);
+    if (mode_.overlay() == kin::OverlayKind::kCommandPalette) {
+      mode_.DismissOverlay();
+      SyncOverlayVisibility();
+    }
 
     // Capture incoming Space snapshot for tack-sharp 150ms Quintic full-width slide
     if (auto* wc = ActiveWebContents()) {
@@ -2091,15 +2198,26 @@ void KinBrowserController::SwitchToSpaceAnimated(size_t target_index,
                     self->last_viewport_snapshot_ = from_bmp;
                   }
                   if (!self->tab_model_.SwitchSpaceByIndex(tgt)) return;
-                  if (const auto* next_tab = self->tab_model_.ActiveTab()) {
-                    self->ActivateKinTab(next_tab->id);
-                  }
                   if (const auto* nsp = self->tab_model_.ActiveSpace();
                       nsp && self->hud_) {
                     self->hud_->ShowToast(
                         u"Space: " + base::UTF8ToUTF16(nsp->name), 1600, false);
                   }
                   self->ScheduleSessionSave();
+                  if (self->IsActiveSpaceEmpty()) {
+                    if (self->space_transition_) self->space_transition_->Stop();
+                    self->UpdateEmptyState(/*open_palette_if_empty=*/true);
+                    return;
+                  }
+                  if (const auto* next_tab = self->tab_model_.ActiveTab()) {
+                    self->ActivateKinTab(next_tab->id);
+                  }
+                  self->UpdateEmptyState(/*open_palette_if_empty=*/false);
+                  if (self->mode_.overlay() ==
+                      kin::OverlayKind::kCommandPalette) {
+                    self->mode_.DismissOverlay();
+                    self->SyncOverlayVisibility();
+                  }
                   if (auto* next_wc = self->ActiveWebContents()) {
                     if (auto* next_rwhv = next_wc->GetRenderWidgetHostView()) {
                       next_rwhv->CopyFromSurface(
@@ -2343,10 +2461,11 @@ void KinBrowserController::ExecuteCommand(const std::string& cmd,
   } else if (cmd == "tabs.nextMRU" || cmd == "tabs.prevMRU") {
     int delta = (cmd == "tabs.nextMRU") ? +1 : -1;
     if (!ctrl_tab_active_) {
+      auto mru = tab_model_.MruTabsInActiveSpace();
+      if (mru.empty()) return;
       if (const auto* cur = tab_model_.ActiveTab()) CaptureTabThumbnail(cur->id);
       ctrl_tab_active_ = true;
-      ctrl_tab_switcher_->ShowCycle(tab_model_.MruTabsInActiveSpace(),
-                                    tab_visuals_, delta);
+      ctrl_tab_switcher_->ShowCycle(std::move(mru), tab_visuals_, delta);
       BringOverlaysToFront();
     } else {
       ctrl_tab_switcher_->Step(delta);
@@ -2458,6 +2577,13 @@ void KinBrowserController::ExecuteCommand(const std::string& cmd,
       onboarding_overlay_->TriggerImportSelected();
     }
   } else if (cmd == "overlay.dismiss") {
+    if (IsActiveSpaceEmpty() &&
+        mode_.overlay() == kin::OverlayKind::kCommandPalette) {
+      if (!palette_->Query().empty()) {
+        palette_->Open(u"", /*edit_current_url_mode=*/false);
+      }
+      return;
+    }
     mode_.DismissOverlay();
     SyncOverlayVisibility();
   } else if (cmd == "mode.enterInputFocusFirst") {
@@ -2605,10 +2731,7 @@ bool KinBrowserController::HandleKeyCore(const kin::KeyEvent& kev,
                       vkey == ui::VKEY_RCONTROL)) {
       ctrl_tab_active_ = false;
       ctrl_tab_switcher_->SetVisible(false);
-      if (ctrl_tab_switcher_->IsNewTabSelected()) {
-        if (const auto* cur = tab_model_.ActiveTab()) CaptureTabThumbnail(cur->id);
-        ExecuteCommand("palette.open");
-      } else if (uint64_t tid = ctrl_tab_switcher_->SelectedTabId()) {
+      if (uint64_t tid = ctrl_tab_switcher_->SelectedTabId()) {
         if (const auto* cur = tab_model_.ActiveTab()) CaptureTabThumbnail(cur->id);
         ActivateKinTab(tid);
       }

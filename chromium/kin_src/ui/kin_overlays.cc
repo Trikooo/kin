@@ -4,8 +4,10 @@
 #include <cmath>
 #include <optional>
 
+#include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "cc/paint/paint_flags.h"
 #include "cc/paint/paint_shader.h"
 #include "third_party/skia/include/core/SkPath.h"
@@ -135,6 +137,42 @@ void KinTextfield::ApplyKinColors() {
   SetBackgroundEnabled(false);
 }
 
+void KinTextfield::FocusWithoutLeakingChar() {
+  suppress_opening_char_ = true;
+  suppress_deadline_ = base::TimeTicks::Now() + base::Milliseconds(90);
+  RequestFocus();
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&KinTextfield::ClearOpeningCharSuppression,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void KinTextfield::ClearOpeningCharSuppression() {
+  suppress_opening_char_ = false;
+}
+
+void KinTextfield::OnKeyEvent(ui::KeyEvent* event) {
+  if (suppress_opening_char_ && event &&
+      base::TimeTicks::Now() <= suppress_deadline_ &&
+      event->type() == ui::EventType::kKeyPressed &&
+      !event->IsControlDown() && !event->IsAltDown() &&
+      !event->IsCommandDown() && event->GetCharacter() >= 0x20) {
+    suppress_opening_char_ = false;
+    event->StopPropagation();
+    event->SetHandled();
+    return;
+  }
+  views::Textfield::OnKeyEvent(event);
+}
+
+void KinTextfield::InsertChar(const ui::KeyEvent& event) {
+  if (suppress_opening_char_ && base::TimeTicks::Now() <= suppress_deadline_) {
+    suppress_opening_char_ = false;
+    return;
+  }
+  views::Textfield::InsertChar(event);
+}
+
 void KinTextfield::OnThemeChanged() {
   views::Textfield::OnThemeChanged();
   ApplyKinColors();
@@ -146,6 +184,26 @@ void KinTextfield::OnPaint(gfx::Canvas* canvas) {
 }
 
 BEGIN_METADATA(KinTextfield)
+END_METADATA
+
+// ============================================================================
+// KinEmptyBackdropView
+// ============================================================================
+
+KinEmptyBackdropView::KinEmptyBackdropView() {
+  SetPaintToLayer();
+  layer()->SetFillsBoundsOpaquely(true);
+  SetCanProcessEventsWithinSubtree(false);
+  SetVisible(false);
+}
+
+KinEmptyBackdropView::~KinEmptyBackdropView() = default;
+
+void KinEmptyBackdropView::OnPaint(gfx::Canvas* canvas) {
+  DrawKinEmptyBackdrop(canvas, GetLocalBounds());
+}
+
+BEGIN_METADATA(KinEmptyBackdropView)
 END_METADATA
 
 // ============================================================================
@@ -781,7 +839,7 @@ void KinTabSwitcherOverlay::Refresh(const kin::TabSpaceModel& model,
 void KinTabSwitcherOverlay::SetSearchActive(bool active) {
   search_active_ = active;
   if (active && GetVisible()) {
-    search_input_->RequestFocus();
+    search_input_->FocusWithoutLeakingChar();
   }
   SchedulePaint();
 }
@@ -1373,7 +1431,7 @@ BEGIN_METADATA(KinTabSwitcherOverlay)
 END_METADATA
 
 // ============================================================================
-// KinCtrlTabSwitcherOverlay (`Ctrl+Tab`) — Capped to 5 Recent Tabs + New Tab
+// KinCtrlTabSwitcherOverlay (`Ctrl+Tab`) — Capped to 5 Recent Tabs
 // ============================================================================
 
 KinCtrlTabSwitcherOverlay::KinCtrlTabSwitcherOverlay() {
@@ -1386,15 +1444,11 @@ KinCtrlTabSwitcherOverlay::KinCtrlTabSwitcherOverlay() {
 KinCtrlTabSwitcherOverlay::~KinCtrlTabSwitcherOverlay() = default;
 
 int KinCtrlTabSwitcherOverlay::TotalItems() const {
-  return static_cast<int>(tabs_.size()) + 1;
-}
-
-bool KinCtrlTabSwitcherOverlay::IsNewTabSelected() const {
-  return selected_index_ == static_cast<int>(tabs_.size());
+  return static_cast<int>(tabs_.size());
 }
 
 uint64_t KinCtrlTabSwitcherOverlay::SelectedTabId() const {
-  if (IsNewTabSelected() || tabs_.empty() || selected_index_ < 0 ||
+  if (tabs_.empty() || selected_index_ < 0 ||
       selected_index_ >= static_cast<int>(tabs_.size())) {
     return 0;
   }
@@ -1402,12 +1456,12 @@ uint64_t KinCtrlTabSwitcherOverlay::SelectedTabId() const {
 }
 
 gfx::Rect KinCtrlTabSwitcherOverlay::PanelRect() const {
-  int items = std::clamp(TotalItems(), 2, 6);
+  int items = std::clamp(TotalItems(), 1, 5);
   const int card_w = 192;
   const int gap = 16;
   const int pad_x = 22;
   int desired_w = pad_x * 2 + items * card_w + (items - 1) * gap;
-  int w = std::min(desired_w, std::max(320, width() - 64));
+  int w = std::min(desired_w, std::max(240, width() - 64));
   int h = 178;
   return gfx::Rect((width() - w) / 2, CenteredTopY(height(), h), w, h);
 }
@@ -1417,6 +1471,10 @@ void KinCtrlTabSwitcherOverlay::ShowCycle(std::vector<kin::TabInfo> mru_tabs,
                                           int delta) {
   if (mru_tabs.size() > 5) mru_tabs.resize(5);
   tabs_ = std::move(mru_tabs);
+  if (tabs_.empty()) {
+    SetVisible(false);
+    return;
+  }
   visuals_ = &visuals;
   selected_index_ = 0;
   Step(delta);
@@ -1444,7 +1502,8 @@ bool KinCtrlTabSwitcherOverlay::OnMousePressed(const ui::MouseEvent& event) {
     return true;
   }
   int total = TotalItems();
-  int visible = std::min(total, 6);
+  if (total <= 0) return true;
+  int visible = std::min(total, 5);
   const int pad_x = 22;
   const int gap = 16;
   int card_w = (r.width() - pad_x * 2 - (visible - 1) * gap) / std::max(1, visible);
@@ -1453,9 +1512,7 @@ bool KinCtrlTabSwitcherOverlay::OnMousePressed(const ui::MouseEvent& event) {
   int slot = rel_x / std::max(1, card_w + gap);
   int idx = start + slot;
   if (slot >= 0 && slot < visible && idx < total) {
-    if (idx == static_cast<int>(tabs_.size())) {
-      if (on_commit_new_tab) on_commit_new_tab();
-    } else if (on_commit_tab) {
+    if (on_commit_tab) {
       on_commit_tab(tabs_[idx].id);
     }
   }
@@ -1463,12 +1520,13 @@ bool KinCtrlTabSwitcherOverlay::OnMousePressed(const ui::MouseEvent& event) {
 }
 
 void KinCtrlTabSwitcherOverlay::OnPaint(gfx::Canvas* canvas) {
+  int total = TotalItems();
+  if (total <= 0) return;
   const auto& th = KinTheme::Current();
   gfx::Rect r = PanelRect();
   DrawKinPanel(canvas, r, th.panel_radius, /*has_live_blur_layer=*/true);
 
-  int total = TotalItems();
-  int visible = std::min(total, 6);
+  int visible = std::min(total, 5);
   int start = std::max(0, selected_index_ - visible + 1);
   const int pad_x = 22;
   const int gap = 16;
@@ -1480,7 +1538,6 @@ void KinCtrlTabSwitcherOverlay::OnPaint(gfx::Canvas* canvas) {
   for (int slot = 0; slot < visible && (start + slot) < total; ++slot) {
     int idx = start + slot;
     bool sel = (idx == selected_index_);
-    bool is_new_tab = (idx == static_cast<int>(tabs_.size()));
     int x = r.x() + pad_x + slot * (card_w + gap);
     gfx::Rect thumb_rect(x, thumb_top, card_w, thumb_h);
 
@@ -1493,29 +1550,6 @@ void KinCtrlTabSwitcherOverlay::OnPaint(gfx::Canvas* canvas) {
       rf.setStrokeWidth(2.8f);
       rf.setColor(th.accent);
       canvas->DrawRoundRect(ring, static_cast<float>(th.card_radius) + 2.5f, rf);
-    }
-
-    if (is_new_tab) {
-      cc::PaintFlags cf;
-      cf.setAntiAlias(true);
-      cf.setStyle(cc::PaintFlags::kFill_Style);
-      cf.setColor(SkColorSetARGB(sel ? 34 : 22, 255, 255, 255));
-      canvas->DrawRoundRect(gfx::RectF(thumb_rect),
-                            static_cast<float>(th.card_radius), cf);
-      DrawNewTabIcon(canvas,
-                     gfx::RectF(thumb_rect.CenterPoint().x() - 22.0f,
-                                thumb_rect.CenterPoint().y() - 18.0f, 44.0f,
-                                36.0f),
-                     SkColorSetARGB(90, 255, 255, 255));
-      int label_y = thumb_rect.bottom() + 10;
-      DrawPlusIcon(canvas, gfx::RectF(x + 5.0f, label_y + 3.0f, 14.0f, 14.0f),
-                   sel ? th.text_primary : th.text_secondary);
-      DrawElidedLeft(
-          canvas, u"New tab",
-          UiFont(13, sel ? gfx::Font::Weight::SEMIBOLD : gfx::Font::Weight::MEDIUM),
-          sel ? th.text_primary : th.text_secondary,
-          gfx::Rect(x + 25, label_y, card_w - 28, 20));
-      continue;
     }
 
     const auto& tab = tabs_[idx];
@@ -1616,7 +1650,7 @@ void KinCommandPaletteOverlay::Open(const std::u16string& initial_query,
   input_->SetText(initial_query);
   SetVisible(true);
   LayoutInput();
-  input_->RequestFocus();
+  input_->FocusWithoutLeakingChar();
   if (edit_url_mode_ && !initial_query.empty()) {
     input_->SelectAll(false);
   }
@@ -1898,7 +1932,7 @@ void KinKeybindsOverlay::Open(const kin::KeymapEngine& keymap,
   gfx::Rect r = PanelRect();
   ConfigureBackdropBlurView(backdrop_, r);
   input_->SetBoundsRect(gfx::Rect(r.x() + 16, r.y() + 48, r.width() - 32, 34));
-  input_->RequestFocus();
+  input_->FocusWithoutLeakingChar();
 }
 
 void KinKeybindsOverlay::UpdateFilter() {
@@ -2225,7 +2259,7 @@ void KinSettingsOverlay::SetActiveCategory(int idx) {
   scroll_offset_ = 0;
   capturing_id_.clear();
   LayoutSearchInput();
-  if (IsKeybindingsCategory() && GetVisible()) search_input_->RequestFocus();
+  if (IsKeybindingsCategory() && GetVisible()) search_input_->FocusWithoutLeakingChar();
   SchedulePaint();
 }
 

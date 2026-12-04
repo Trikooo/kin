@@ -123,7 +123,7 @@ void KinHistoryOverlay::Open(std::vector<kin::HistoryEntry> entries) {
   gfx::Rect r = PanelRect();
   ConfigureBackdropBlurView(backdrop_, r);
   input_->SetBoundsRect(gfx::Rect(r.x() + 16, r.y() + 48, r.width() - 32, 34));
-  input_->RequestFocus();
+  input_->FocusWithoutLeakingChar();
   SchedulePaint();
 }
 

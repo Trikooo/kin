@@ -104,6 +104,9 @@ void DrawKinPanel(gfx::Canvas* canvas,
                   int radius = -1,
                   bool has_live_blur_layer = false);
 
+// Full-viewport themed empty-state canvas matching KinTheme::Current()
+void DrawKinEmptyBackdrop(gfx::Canvas* canvas, const gfx::Rect& bounds);
+
 // ============================================================================
 // Unified Kin Views UI Component Library (Buttons, Inputs, Badges, Icons)
 // ============================================================================
