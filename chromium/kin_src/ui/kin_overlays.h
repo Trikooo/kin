@@ -133,6 +133,7 @@ class KinTabSwitcherOverlay : public views::View,
             const TabVisualMap& visuals,
             bool focus_search);
   void Refresh(const kin::TabSpaceModel& model, const TabVisualMap& visuals);
+  void AnimateSpaceSlide(int direction);
   void SetSearchActive(bool active);
   bool IsSearchActive() const { return search_active_; }
   bool IsCreatingSpace() const { return creating_space_; }
@@ -192,12 +193,17 @@ class KinTabSwitcherOverlay : public views::View,
   GeometryCache ComputeLayout() const;
   void LayoutInputs();
   void EnsureSelectionVisible();
+  void OnSlideTick();
 
   raw_ptr<views::View> backdrop_ = nullptr;
   raw_ptr<KinTextfield> search_input_ = nullptr;
   raw_ptr<KinTextfield> space_name_input_ = nullptr;
   bool search_active_ = false;
   bool creating_space_ = false;
+  float slide_offset_x_ = 0.0f;
+  int slide_dir_ = 0;
+  base::TimeTicks slide_start_;
+  base::RepeatingTimer slide_timer_;
   std::u16string space_name_;
   uint64_t active_space_id_ = 0;
   uint64_t active_tab_id_ = 0;

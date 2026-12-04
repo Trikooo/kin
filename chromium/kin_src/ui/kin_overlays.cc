@@ -642,16 +642,43 @@ KinTabSwitcherOverlay::KinTabSwitcherOverlay() {
   backdrop_ = AddChildView(std::make_unique<views::View>());
 
   search_input_ = AddChildView(std::make_unique<KinTextfield>(13));
-  search_input_->SetPlaceholderText(u"Search tabs  (s)");
+  search_input_->SetPlaceholderText(u"Search tabs");
   search_input_->set_controller(this);
 
   space_name_input_ = AddChildView(std::make_unique<KinTextfield>(13));
-  space_name_input_->SetPlaceholderText(u"New space name…  (Enter)");
+  space_name_input_->SetPlaceholderText(u"New space name…");
   space_name_input_->set_controller(this);
   space_name_input_->SetVisible(false);
 }
 
 KinTabSwitcherOverlay::~KinTabSwitcherOverlay() = default;
+
+void KinTabSwitcherOverlay::AnimateSpaceSlide(int direction) {
+  slide_dir_ = (direction >= 0) ? +1 : -1;
+  slide_start_ = base::TimeTicks::Now();
+  // Studied Quintic ease-out directional glide (220ms, 64px travel, zero overshoot)
+  slide_offset_x_ = static_cast<float>(slide_dir_) * 64.0f;
+  LayoutInputs();
+  SchedulePaint();
+  slide_timer_.Start(FROM_HERE, base::Milliseconds(8),
+                     base::BindRepeating(&KinTabSwitcherOverlay::OnSlideTick,
+                                         base::Unretained(this)));
+}
+
+void KinTabSwitcherOverlay::OnSlideTick() {
+  constexpr double kSlideDurationSec = 0.220;
+  const double elapsed = (base::TimeTicks::Now() - slide_start_).InSecondsF();
+  const double u = std::clamp(elapsed / kSlideDurationSec, 0.0, 1.0);
+  const double eased = 1.0 - std::pow(1.0 - u, 5.0);
+  slide_offset_x_ =
+      static_cast<float>(slide_dir_) * 64.0f * static_cast<float>(1.0 - eased);
+  if (u >= 1.0) {
+    slide_offset_x_ = 0.0f;
+    slide_timer_.Stop();
+  }
+  LayoutInputs();
+  SchedulePaint();
+}
 
 void KinTabSwitcherOverlay::CancelCreateSpace() {
   if (!creating_space_) return;
@@ -667,7 +694,9 @@ KinTabSwitcherOverlay::GeometryCache KinTabSwitcherOverlay::ComputeLayout()
   const int w = std::min(352, std::max(260, width() - 48));
   const int pad_v = 44;
   const int h = std::max(420, height() - pad_v * 2);
-  g.panel = gfx::Rect((width() - w) / 2, CenteredTopY(height(), h), w, h);
+  const int base_x = (width() - w) / 2;
+  g.panel = gfx::Rect(base_x + static_cast<int>(std::round(slide_offset_x_)),
+                      CenteredTopY(height(), h), w, h);
 
   const int x = g.panel.x() + 14;
   const int inner_w = g.panel.width() - 28;
@@ -1151,6 +1180,11 @@ void KinTabSwitcherOverlay::OnPaint(gfx::Canvas* canvas) {
   // 2. Search Input Shell + Squared Outline "+" New Tab button (icon_sm=14)
   DrawKinInputShell(canvas, g.search_box,
                     search_active_ || search_input_->HasFocus(), false, 9);
+  if (!search_active_ && !search_input_->HasFocus() &&
+      search_input_->GetText().empty()) {
+    DrawKeycapBadge(canvas, g.search_box.right() - 8,
+                    g.search_box.CenterPoint().y(), u"s");
+  }
   {
     SkColor fg = th.text_secondary;
     DrawKinButtonShell(canvas, g.new_tab_btn, KinButtonVariant::kOutline,
@@ -1178,12 +1212,20 @@ void KinTabSwitcherOverlay::OnPaint(gfx::Canvas* canvas) {
     ef.Inset(0.5f);
     canvas->DrawRoundRect(ef, static_cast<float>(th.card_radius), stroke);
 
-    canvas->DrawStringRectWithFlags(
-        drop_over_essentials_ ? u"Drop to pin as Essential"
-                              : u"Drag tabs here for Essentials  (e)",
-        UiFont(12), drop_over_essentials_ ? th.text_primary : th.text_muted,
-        g.essentials_area,
-        gfx::Canvas::TEXT_ALIGN_CENTER | gfx::Canvas::NO_SUBPIXEL_RENDERING);
+    if (drop_over_essentials_) {
+      canvas->DrawStringRectWithFlags(
+          u"Drop to pin as Essential", UiFont(12), th.text_primary,
+          g.essentials_area,
+          gfx::Canvas::TEXT_ALIGN_CENTER | gfx::Canvas::NO_SUBPIXEL_RENDERING);
+    } else {
+      gfx::Rect text_r(g.essentials_area.x() + 12, g.essentials_area.y(),
+                       g.essentials_area.width() - 44,
+                       g.essentials_area.height());
+      DrawElidedLeft(canvas, u"Drag tabs here for Essentials", UiFont(12),
+                     th.text_muted, text_r);
+      DrawKeycapBadge(canvas, g.essentials_area.right() - 10,
+                      g.essentials_area.CenterPoint().y(), u"e");
+    }
   } else {
     if (drop_over_essentials_) {
       gfx::RectF glow_r(g.essentials_area);
@@ -1368,6 +1410,10 @@ void KinTabSwitcherOverlay::OnPaint(gfx::Canvas* canvas) {
   // Inline "New space name..." input shell
   if (creating_space_) {
     DrawKinInputShell(canvas, g.space_prompt_box, true, false, 9);
+    if (space_name_input_->GetText().empty()) {
+      DrawKeycapBadge(canvas, g.space_prompt_box.right() - 8,
+                      g.space_prompt_box.CenterPoint().y(), u"↵");
+    }
   }
 
   // 5. Bottom Space Switcher Strip + Outline "+" button (icon_sm=14)
@@ -2043,7 +2089,7 @@ void KinKeybindsOverlay::OnPaint(gfx::Canvas* canvas) {
       gfx::Rect(r.x() + 18, r.y() + 12, 260, 26),
       gfx::Canvas::TEXT_ALIGN_LEFT | gfx::Canvas::NO_SUBPIXEL_RENDERING);
 
-  std::u16string right_hdr = u"Rebind in Settings (Ctrl+,)  ·  " + config_path_;
+  std::u16string right_hdr = config_path_;
   canvas->DrawStringRectWithFlags(
       right_hdr, MonoFont(11, gfx::Font::Weight::NORMAL), th.text_muted,
       gfx::Rect(r.x() + 260, r.y() + 12, r.width() - 278, 26),

@@ -31,7 +31,7 @@
     { "key": "space d", "command": "downloads.open", "when": "mode == normal && overlay == none" },
     { "key": "mod+j", "command": "downloads.open", "when": "true" },
     { "key": "space o", "command": "onboarding.open", "when": "mode == normal && overlay == none" },
-    { "key": "space s", "command": "spaces.openSwitcher", "when": "mode == normal && overlay == none" },
+    { "key": "space s", "command": "spaces.openSwitcher", "when": "mode == normal && (overlay == none || (overlay == tab_list && !overlaySearch))" },
 
     // Link Hints & Copy URL (Arc-style Ctrl+Shift+C globally + single-key `y` in Normal mode)
     { "key": "f", "command": "hints.follow", "when": "mode == normal && overlay == none" },

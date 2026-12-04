@@ -410,7 +410,7 @@ constexpr char kFallbackDefaultKeybindings[] = R"JSON(
     { "key": "space d", "command": "downloads.open", "when": "mode == normal && overlay == none" },
     { "key": "mod+j", "command": "downloads.open", "when": "true" },
     { "key": "space o", "command": "onboarding.open", "when": "mode == normal && overlay == none" },
-    { "key": "space s", "command": "spaces.openSwitcher", "when": "mode == normal && overlay == none" },
+    { "key": "space s", "command": "spaces.openSwitcher", "when": "mode == normal && (overlay == none || (overlay == tab_list && !overlaySearch))" },
     { "key": "f", "command": "hints.follow", "when": "mode == normal && overlay == none" },
     { "key": "F", "command": "hints.followNewTab", "when": "mode == normal && overlay == none" },
     { "key": "ctrl+shift+c", "command": "nav.yankUrl", "when": "true" },
@@ -639,13 +639,6 @@ void KinBrowserController::AttachToBrowserView() {
     SyncOverlayVisibility();
   };
   palette_->on_dismiss = [this]() {
-    if (IsActiveSpaceEmpty()) {
-      // In empty state, keep the Command Bar open as the user's launch surface.
-      if (!palette_->Query().empty()) {
-        palette_->Open(u"", /*edit_current_url_mode=*/false);
-      }
-      return;
-    }
     mode_.DismissOverlay();
     SyncOverlayVisibility();
   };
@@ -1623,16 +1616,12 @@ void KinBrowserController::SyncOverlayVisibility() {
 
   switch (mode_.overlay()) {
     case kin::OverlayKind::kNone:
-      if (IsActiveSpaceEmpty()) {
-        // Empty state always presents the `t` Command Bar on the themed canvas.
-        mode_.OpenOverlay(kin::OverlayKind::kCommandPalette, true);
-        hide_others(palette_);
-        palette_->Open(u"", /*edit_current_url_mode=*/false);
-        if (empty_backdrop_) empty_backdrop_->SetVisible(true);
-        break;
-      }
-      RestoreFocusToWebContentsNoTabReason();
       hide_others(nullptr);
+      if (IsActiveSpaceEmpty()) {
+        if (empty_backdrop_) empty_backdrop_->SetVisible(true);
+      } else {
+        RestoreFocusToWebContentsNoTabReason();
+      }
       break;
     case kin::OverlayKind::kTabList:
       hide_others(tab_switcher_);
@@ -1944,18 +1933,18 @@ std::vector<SettingRow> KinBrowserController::BuildSettingsRows() const {
        u"Stay in Normal mode on page load",
        mode_.options().ignore_autofocus_on_load ? u"On" : u"Off"},
       {"open_keybinds_ui", "Keyboard", u"Keyboard Shortcuts",
-       u"View all bound commands", u"Open (?)"},
+       u"View all bound commands", u"?"},
       {"edit_keybinds", "Keyboard", u"Keybindings File",
        u"~/.config/kin/keybindings.json", u"Open  →"},
 
       {"adblock", "Privacy", u"Ad Blocker", u"Block ads and trackers",
        adblock_on ? u"On" : u"Off"},
       {"open_history", "Privacy", u"History", u"Search browsing history",
-       u"Open (Ctrl+H)"},
+       u"ctrl+h"},
       {"open_chrome_history", "Privacy", u"Full History Page",
        u"Open native Chromium history view", u"chrome://history  →"},
       {"open_downloads", "Privacy", u"Downloads", u"View recent downloads",
-       u"Open (Ctrl+J)"},
+       u"ctrl+j"},
       {"open_chrome_downloads", "Privacy", u"Full Downloads Page",
        u"Open native Chromium downloads view", u"chrome://downloads  →"},
   };
@@ -2201,6 +2190,29 @@ void KinBrowserController::SwitchToSpaceAnimated(size_t target_index,
 
   const int dir =
       (explicit_dir != 0) ? explicit_dir : ((target_index > cur_idx) ? +1 : -1);
+
+  // If the `b` Tab Switcher modal is open, switch Spaces cleanly in-place
+  // and animate the `b` modal horizontally toward the destination Space!
+  if (mode_.overlay() == kin::OverlayKind::kTabList && tab_switcher_ &&
+      tab_switcher_->GetVisible()) {
+    if (!tab_model_.SwitchSpaceByIndex(target_index)) return;
+    if (const auto* nsp = tab_model_.ActiveSpace(); nsp && hud_) {
+      hud_->ShowToast(u"Space: " + base::UTF8ToUTF16(nsp->name), 1600, false);
+    }
+    if (IsActiveSpaceEmpty()) {
+      UpdateEmptyState(/*open_palette_if_empty=*/false);
+    } else {
+      if (const auto* next_tab = tab_model_.ActiveTab()) {
+        ActivateKinTab(next_tab->id);
+      }
+      UpdateEmptyState(/*open_palette_if_empty=*/false);
+    }
+    tab_switcher_->Refresh(tab_model_, tab_visuals_);
+    tab_switcher_->AnimateSpaceSlide(dir);
+    BringOverlaysToFront();
+    ScheduleSessionSave();
+    return;
+  }
 
   auto finish_switch = [this](size_t tgt, int anim_dir, SkBitmap from_bmp) {
     if (!tab_model_.SwitchSpaceByIndex(tgt)) return;
@@ -2549,10 +2561,13 @@ void KinBrowserController::ExecuteCommand(const std::string& cmd,
     palette_->Open(init, /*edit_current_url_mode=*/false);
     SyncOverlayVisibility();
   } else if (cmd == "palette.editUrl") {
-    std::u16string cur_url =
-        wc ? base::UTF8ToUTF16(wc->GetVisibleURL().spec()) : u"";
+    std::u16string cur_url;
+    if (!IsActiveSpaceEmpty() && wc) {
+      std::string raw = wc->GetVisibleURL().spec();
+      if (!IsEmptyTabUrl(raw)) cur_url = base::UTF8ToUTF16(raw);
+    }
     mode_.OpenOverlay(kin::OverlayKind::kCommandPalette, true);
-    palette_->Open(cur_url, /*edit_current_url_mode=*/true);
+    palette_->Open(cur_url, /*edit_current_url_mode=*/!cur_url.empty());
     SyncOverlayVisibility();
   } else if (cmd == "hud.toggleUrlBar") {
     bool next = !hud_->IsPinnedUrlVisible();
@@ -2634,8 +2649,8 @@ void KinBrowserController::ExecuteCommand(const std::string& cmd,
         kin::PaletteResult copy = *sel;
         bool open_new = !palette_->IsEditUrlMode();
         mode_.DismissOverlay();
-        SyncOverlayVisibility();
         ExecutePaletteResult(copy, open_new);
+        SyncOverlayVisibility();
       }
     } else if (mode_.overlay() == kin::OverlayKind::kSettings) {
       settings_overlay_->ActivateSelected();
@@ -2647,13 +2662,6 @@ void KinBrowserController::ExecuteCommand(const std::string& cmd,
       onboarding_overlay_->TriggerImportSelected();
     }
   } else if (cmd == "overlay.dismiss") {
-    if (IsActiveSpaceEmpty() &&
-        mode_.overlay() == kin::OverlayKind::kCommandPalette) {
-      if (!palette_->Query().empty()) {
-        palette_->Open(u"", /*edit_current_url_mode=*/false);
-      }
-      return;
-    }
     mode_.DismissOverlay();
     SyncOverlayVisibility();
   } else if (cmd == "mode.enterInputFocusFirst") {
@@ -2671,7 +2679,7 @@ void KinBrowserController::ExecuteCommand(const std::string& cmd,
     mode_.TogglePassthrough();
     hud_->SetMode(mode_.mode());
     hud_->ShowToast(mode_.mode() == kin::InputMode::kPassthrough
-                        ? u"Passthrough Mode On (Shift+Esc to exit)"
+                        ? u"Passthrough Mode On  ·  Shift+Esc to exit"
                         : u"Normal Mode");
   } else if (cmd == "nav.back") {
     if (wc && wc->GetController().CanGoBack()) wc->GetController().GoBack();
@@ -2851,9 +2859,15 @@ bool KinBrowserController::HandleKeyCore(const kin::KeyEvent& kev,
     return true;
   }
 
-  // Space + s Flash & 0.5s Hold-Warp Hyperdrive
-  if (mode_.overlay() == kin::OverlayKind::kNone &&
-      mode_.mode() == kin::InputMode::kNormal) {
+  // Space + s Slide & 0.5s Hold-Warp Hyperdrive
+  // Also works inside `b` Tab Switcher when search/create-space inputs aren't focused!
+  const bool space_switch_allowed =
+      mode_.mode() == kin::InputMode::kNormal &&
+      (mode_.overlay() == kin::OverlayKind::kNone ||
+       (mode_.overlay() == kin::OverlayKind::kTabList &&
+        !mode_.overlay_search() &&
+        (!tab_switcher_ || !tab_switcher_->IsCreatingSpace())));
+  if (space_switch_allowed) {
     if (vkey == ui::VKEY_SPACE && no_mods) {
       if (is_press) {
         if (is_repeat && space_held_) return true;
@@ -2876,6 +2890,14 @@ bool KinBrowserController::HandleKeyCore(const kin::KeyEvent& kev,
           return true;
         }
         if (space_s_hold_start_ms_ == 0 || (now - space_s_hold_start_ms_) < 500) {
+          return true;
+        }
+        // Inside `b` Tab Switcher, calm-step Spaces with modal glide instead of full-screen Warp
+        if (mode_.overlay() == kin::OverlayKind::kTabList) {
+          if (now - space_warp_last_step_ms_ >= 220) {
+            space_warp_last_step_ms_ = now;
+            ExecuteCommand("spaces.openSwitcher");
+          }
           return true;
         }
         if (!space_warp_active_) {
