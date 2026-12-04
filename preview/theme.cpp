@@ -610,8 +610,9 @@ void DrawKinInputShell(QPainter& p, const QRect& rect, bool focused,
 
 QPixmap CreateHorizontalMotionBlur(const QPixmap& src, int radius_px) {
   if (src.isNull() || src.width() < 16 || src.height() < 16) return src;
-  const int sw = std::max(16, src.width() / 2);
-  const int sh = std::max(16, src.height() / 2);
+  // 0.25x downsample (4x fewer pixels than 0.5x -> ~1ms on CPU, silky smooth horizontal streak!)
+  const int sw = std::max(16, src.width() / 4);
+  const int sh = std::max(16, src.height() / 4);
   QImage small = src.toImage()
                      .scaled(sw, sh, Qt::IgnoreAspectRatio, Qt::FastTransformation)
                      .convertToFormat(QImage::Format_RGB888);
@@ -623,8 +624,8 @@ QPixmap CreateHorizontalMotionBlur(const QPixmap& src, int radius_px) {
     std::copy(line, line + sw * 3, buf_a.data() + y * sw * 3);
   }
 
-  // 2-pass 1D horizontal box blur == smooth Gaussian directional streak along travel axis!
-  const int r = std::clamp(radius_px / 2, 2, 24);
+  // 2-pass 1D horizontal box blur at 0.25x scale == smooth Gaussian directional streak
+  const int r = std::clamp(radius_px / 3, 2, 16);
   BoxBlurRgbH(buf_a.data(), buf_b.data(), sw, sh, r);
   BoxBlurRgbH(buf_b.data(), buf_a.data(), sw, sh, r);
 

@@ -2000,16 +2000,17 @@ void SettingsOverlay::paintEvent(QPaintEvent*) {
 }
 
 // ============================================================================
-// SpaceTransitionOverlay — 120Hz Directional "Flash" Transition
+// SpaceTransitionOverlay — Quintic Ease-Out 100% Directional Slide (150ms)
 // ============================================================================
 
 SpaceTransitionOverlay::SpaceTransitionOverlay(QWidget* parent) : QWidget(parent) {
   setAttribute(Qt::WA_TransparentForMouseEvents, true);
   setAttribute(Qt::WA_OpaquePaintEvent, true);
-  frame_timer_.setInterval(8);  // 120Hz tick
+  frame_timer_.setInterval(16);  // 60Hz steady cadence
   connect(&frame_timer_, &QTimer::timeout, this, [this]() {
     const qint64 now_ns = clock_.nsecsElapsed();
-    double dt = std::clamp((now_ns - last_ns_) * 1e-9, 0.001, 0.033);
+    const double t = now_ns * 1e-9;
+    const double dt = std::clamp((now_ns - last_ns_) * 1e-9, 0.001, 0.05);
     last_ns_ = now_ns;
 
     if (warping_) {
@@ -2019,15 +2020,10 @@ SpaceTransitionOverlay::SpaceTransitionOverlay(QWidget* parent) : QWidget(parent
       return;
     }
 
-    // Critically-damped spring (~120ms silky settle, zero overshoot)
-    constexpr double omega = 34.0;
-    const double disp = s_ - 1.0;
-    const double exp_term = std::exp(-omega * dt);
-    const double next_disp = (disp + (s_vel_ + omega * disp) * dt) * exp_term;
-    s_vel_ = (s_vel_ - omega * (s_vel_ + omega * disp) * dt) * exp_term;
-    s_ = 1.0 + next_disp;
-
-    if (std::abs(1.0 - s_) < 0.003 && std::abs(s_vel_) < 0.08) {
+    const double u = std::clamp(t / kDurationSec, 0.0, 1.0);
+    // Quintic ease-out: 1 - (1 - u)^5 — 80% across in ~50ms, velvety settle
+    s_ = 1.0 - std::pow(1.0 - u, 5.0);
+    if (u >= 1.0) {
       Stop();
       return;
     }
@@ -2041,7 +2037,7 @@ void SpaceTransitionOverlay::StartWarp(const QPixmap& backdrop_frame) {
   warp_phase_ = 0.0;
   warp_fade_in_ = 0.0;
   if (!backdrop_frame.isNull()) {
-    to_blur_ = CreateHorizontalMotionBlur(backdrop_frame, 28);
+    to_blur_ = CreateHorizontalMotionBlur(backdrop_frame, 24);
   }
   clock_.restart();
   last_ns_ = 0;
@@ -2050,24 +2046,29 @@ void SpaceTransitionOverlay::StartWarp(const QPixmap& backdrop_frame) {
   update();
 }
 
-void SpaceTransitionOverlay::Start(const QPixmap& /*from_frame*/, const QPixmap& to_frame, int direction) {
+void SpaceTransitionOverlay::Start(const QPixmap& from_frame, const QPixmap& to_frame, int direction) {
   warping_ = false;
   if (to_frame.isNull() || width() < 32 || height() < 32) {
     Stop();
     return;
   }
-  const bool was_running = isVisible() && s_ < 0.95;
-  const int prev_dir = direction_;
-  const double prev_s = s_;
-
   direction_ = (direction >= 0) ? +1 : -1;
-  travel_scale_ = (was_running && direction_ != prev_dir) ? std::clamp(prev_s, 0.35, 1.0) : 1.0;
 
-  to_sharp_ = to_frame;
-  to_blur_ = CreateHorizontalMotionBlur(to_frame, 16);
+  // 1x logical-sized pixmaps keep full-width opaque blits fast on 2x Retina
+  const QSize logical_sz = size();
+  to_sharp_ = (to_frame.size() != logical_sz)
+                  ? to_frame.scaled(logical_sz, Qt::IgnoreAspectRatio, Qt::FastTransformation)
+                  : to_frame;
+  to_sharp_.setDevicePixelRatio(1.0);
+
+  const QPixmap& src_from = from_frame.isNull() ? to_frame : from_frame;
+  from_sharp_ = (src_from.size() != logical_sz)
+                    ? src_from.scaled(logical_sz, Qt::IgnoreAspectRatio, Qt::FastTransformation)
+                    : src_from;
+  from_sharp_.setDevicePixelRatio(1.0);
+  to_blur_ = {};
 
   s_ = 0.0;
-  s_vel_ = 5.5;
   clock_.restart();
   last_ns_ = 0;
   show();
@@ -2080,37 +2081,32 @@ void SpaceTransitionOverlay::Stop() {
   warping_ = false;
   warp_fade_in_ = 0.0;
   s_ = 1.0;
-  s_vel_ = 0.0;
-  travel_scale_ = 1.0;
   hide();
+  from_sharp_ = {};
   to_sharp_ = {};
   to_blur_ = {};
 }
 
 void SpaceTransitionOverlay::paintEvent(QPaintEvent*) {
   QPainter p(this);
-  p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+  p.setRenderHint(QPainter::Antialiasing, false);
 
   const qreal W = static_cast<qreal>(width());
   const qreal H = static_cast<qreal>(height());
   const auto& th = KinTheme::Current();
 
   if (warping_) {
-    // Kinetic 120Hz Warp Tunnel: single steady panning dark blur (zero light/dark strobing!) + 3-layer streaks
     p.fillRect(rect(), QColor(9, 10, 14));
-
     if (!to_blur_.isNull()) {
       p.setOpacity(0.32 * warp_fade_in_);
       const qreal pan = std::fmod(warp_phase_ * W * 0.42, W);
       p.drawPixmap(QRectF(-pan, 0, W, H), to_blur_, QRectF(to_blur_.rect()));
       p.drawPixmap(QRectF(W - pan, 0, W, H), to_blur_, QRectF(to_blur_.rect()));
     }
-
     p.setOpacity(1.0);
     p.fillRect(rect(), QColor(9, 10, 14, static_cast<int>(150 * warp_fade_in_)));
 
-    // 3-layer parallax horizontal cinema speed streaks
     const int streak_count = 24;
     for (int i = 0; i < streak_count; ++i) {
       const double seed = std::sin(i * 12.9898 + 1.37) * 43758.5453;
@@ -2136,46 +2132,18 @@ void SpaceTransitionOverlay::paintEvent(QPaintEvent*) {
     return;
   }
 
+  // Pure full-width (100%) tack-sharp directional Quintic slide (zero blur, zero alpha fade)
   const qreal u = std::clamp(static_cast<qreal>(s_), 0.0, 1.0);
-  const qreal inv_u = 1.0 - u;
-  const qreal dir = static_cast<qreal>(direction_);
-
-  // 1. Physical Space direction:
-  //    dir = +1 (moving to RIGHT Space): new Space enters from RIGHT (+20px -> 0px) + right-edge glow
-  //    dir = -1 (moving to LEFT  Space): new Space enters from LEFT  (-20px -> 0px) + left-edge glow
-  const qreal pad_x = 11.0 * inv_u;
-  const qreal pad_y = pad_x * (H / std::max<qreal>(1.0, W));
-  const qreal kick_x = dir * 10.0 * travel_scale_ * std::pow(inv_u, 1.5);
-  QRectF dst(-pad_x + kick_x, -pad_y, W + pad_x * 2.0, H + pad_y * 2.0);
+  const qreal shift = u * W;
+  const qreal from_x = (direction_ > 0) ? -shift : shift;
+  const qreal to_x = (direction_ > 0) ? (W - shift) : (-W + shift);
 
   p.setOpacity(1.0);
-  p.drawPixmap(dst, to_sharp_, QRectF(to_sharp_.rect()));
+  p.drawPixmap(QPointF(from_x, 0), from_sharp_);
+  p.drawPixmap(QPointF(to_x, 0), to_sharp_);
 
-  // 2. Silky directional horizontal motion blur sharpening smoothly to 0.0
-  const qreal blur_amt = std::clamp(std::pow(inv_u, 1.05) * 0.78, 0.0, 0.78);
-  if (blur_amt > 0.015 && !to_blur_.isNull()) {
-    p.setOpacity(blur_amt);
-    p.drawPixmap(dst, to_blur_, QRectF(to_blur_.rect()));
-  }
-
-  // 3. Soft directional glow on the destination edge (right edge when moving right, left edge when moving left)
-  p.setOpacity(1.0);
-  const int edge_alpha = static_cast<int>(64 * std::pow(inv_u, 1.3));
-  if (edge_alpha > 2) {
-    const qreal bloom_w = 64.0;
-    const QColor& acc = th.accent;
-    if (dir > 0) {
-      QLinearGradient lg(W - bloom_w, 0, W, 0);
-      lg.setColorAt(0.0, QColor(acc.red(), acc.green(), acc.blue(), 0));
-      lg.setColorAt(1.0, QColor(acc.red(), acc.green(), acc.blue(), edge_alpha));
-      p.fillRect(QRectF(W - bloom_w, 0, bloom_w, H), lg);
-    } else {
-      QLinearGradient lg(0, 0, bloom_w, 0);
-      lg.setColorAt(0.0, QColor(acc.red(), acc.green(), acc.blue(), edge_alpha));
-      lg.setColorAt(1.0, QColor(acc.red(), acc.green(), acc.blue(), 0));
-      p.fillRect(QRectF(0, 0, bloom_w, H), lg);
-    }
-  }
+  const qreal seam_x = (direction_ > 0) ? to_x : from_x;
+  p.fillRect(QRectF(seam_x - 1.5, 0, 3.0, H), QColor(0, 0, 0, 140));
 }
 
 }  // namespace kin_preview

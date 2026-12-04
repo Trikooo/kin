@@ -40,7 +40,7 @@ Kin is built in two strictly separated layers so Phase 1 logic drops straight in
    - `Ctrl+Tab`: horizontal live-thumbnail MRU switcher capped to the **5 most recent tabs**.
    - `?` / `space k`: Categorized Shortcuts modal with sticky viewport scrolling.
    - Space transitions:
-     - Single `Space + s` / `Alt+1..3` / named Space shortcut: **Flash** transition (`pad_x = 11px`, `kick_x = 10px` aligned with physical Space direction, 16px horizontal motion blur, soft entry-edge glow, ~120ms critically-damped spring).
+     - Single `Space + s` / `Alt+1..3` / named Space shortcut: **Quint** pure full-width (`100%`) directional slide (`1 - (1 - u)^5`, 150ms, zero motion blur, zero alpha fade, 3px vertical seam shadow, physical Space direction).
      - Hold `Space + s` continuously (`>= 0.5s`): **Hyperdrive Warp** — zero webview switching while held, one steady panning dark blurred backdrop (zero light/dark strobing), 3-layer parallax streaks, calm 180ms Space stepping in the top-right text-only toast (no checkmark), landing cleanly on release.
    - Focus restoration on overlay close must **never** trigger Blink's `TabFocusReason` (`Skip to content` scroll-to-top bug).
 
