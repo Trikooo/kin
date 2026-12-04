@@ -519,16 +519,17 @@ void DrawKinInputShell(gfx::Canvas* canvas,
 
 SkBitmap CreateHorizontalMotionBlur(const SkBitmap& src, int radius_px) {
   if (src.drawsNothing() || src.width() < 16 || src.height() < 16) return src;
-  const int sw = std::max(16, src.width() / 2);
-  const int sh = std::max(16, src.height() / 2);
+  // 0.25x downsample (4x fewer pixels than 0.5x -> ~1ms on CPU, silky horizontal streak)
+  const int sw = std::max(16, src.width() / 4);
+  const int sh = std::max(16, src.height() / 4);
 
   std::vector<uint8_t> buf_a(static_cast<size_t>(sw) * sh * 3);
   std::vector<uint8_t> buf_b(static_cast<size_t>(sw) * sh * 3);
 
   for (int y = 0; y < sh; ++y) {
-    const int sy = std::min(src.height() - 1, y * 2);
+    const int sy = std::min(src.height() - 1, y * 4);
     for (int x = 0; x < sw; ++x) {
-      const int sx = std::min(src.width() - 1, x * 2);
+      const int sx = std::min(src.width() - 1, x * 4);
       const SkColor c = src.getColor(sx, sy);
       const size_t idx = (static_cast<size_t>(y) * sw + x) * 3;
       buf_a[idx] = SkColorGetR(c);
@@ -537,7 +538,7 @@ SkBitmap CreateHorizontalMotionBlur(const SkBitmap& src, int radius_px) {
     }
   }
 
-  const int r = std::clamp(radius_px / 2, 2, 24);
+  const int r = std::clamp(radius_px / 3, 2, 16);
   BoxBlurRgbH(buf_a.data(), buf_b.data(), sw, sh, r);
   BoxBlurRgbH(buf_b.data(), buf_a.data(), sw, sh, r);
 

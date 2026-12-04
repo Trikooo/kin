@@ -2452,7 +2452,8 @@ BEGIN_METADATA(KinSettingsOverlay)
 END_METADATA
 
 // ============================================================================
-// KinSpaceTransitionOverlay — 120Hz Directional Flash + 0.5s Hold-Warp
+// KinSpaceTransitionOverlay — Quintic Ease-Out 100% Directional Slide (150ms)
+// + 0.5s Hold `Space + s` Hyperdrive Warp
 // ============================================================================
 
 KinSpaceTransitionOverlay::KinSpaceTransitionOverlay() {
@@ -2471,9 +2472,10 @@ void KinSpaceTransitionOverlay::StartWarp(const SkBitmap& backdrop_frame) {
   warp_fade_in_ = 0.0;
   if (!backdrop_frame.drawsNothing()) {
     to_blur_ = gfx::ImageSkia::CreateFrom1xBitmap(
-        CreateHorizontalMotionBlur(backdrop_frame, 28));
+        CreateHorizontalMotionBlur(backdrop_frame, 24));
   }
-  last_tick_ = base::TimeTicks::Now();
+  anim_start_ = base::TimeTicks::Now();
+  last_tick_ = anim_start_;
   SetVisible(true);
   frame_timer_.Start(FROM_HERE, base::Milliseconds(8),
                      base::BindRepeating(&KinSpaceTransitionOverlay::OnFrameTick,
@@ -2481,27 +2483,25 @@ void KinSpaceTransitionOverlay::StartWarp(const SkBitmap& backdrop_frame) {
   SchedulePaint();
 }
 
-void KinSpaceTransitionOverlay::Start(const SkBitmap& to_frame, int direction) {
+void KinSpaceTransitionOverlay::Start(const SkBitmap& from_frame,
+                                      const SkBitmap& to_frame,
+                                      int direction) {
   warping_ = false;
   if (to_frame.drawsNothing() || width() < 32 || height() < 32) {
     Stop();
     return;
   }
-  const bool was_running = GetVisible() && s_ < 0.95;
-  const int prev_dir = direction_;
-  const double prev_s = s_;
 
   direction_ = (direction >= 0) ? +1 : -1;
-  travel_scale_ =
-      (was_running && direction_ != prev_dir) ? std::clamp(prev_s, 0.35, 1.0) : 1.0;
 
   to_sharp_ = gfx::ImageSkia::CreateFrom1xBitmap(to_frame);
-  to_blur_ = gfx::ImageSkia::CreateFrom1xBitmap(
-      CreateHorizontalMotionBlur(to_frame, 16));
+  const SkBitmap& src_from = from_frame.drawsNothing() ? to_frame : from_frame;
+  from_sharp_ = gfx::ImageSkia::CreateFrom1xBitmap(src_from);
+  to_blur_ = gfx::ImageSkia();
 
   s_ = 0.0;
-  s_vel_ = 5.5;
-  last_tick_ = base::TimeTicks::Now();
+  anim_start_ = base::TimeTicks::Now();
+  last_tick_ = anim_start_;
   SetVisible(true);
   frame_timer_.Start(FROM_HERE, base::Milliseconds(8),
                      base::BindRepeating(&KinSpaceTransitionOverlay::OnFrameTick,
@@ -2514,16 +2514,16 @@ void KinSpaceTransitionOverlay::Stop() {
   warping_ = false;
   warp_fade_in_ = 0.0;
   s_ = 1.0;
-  s_vel_ = 0.0;
-  travel_scale_ = 1.0;
   SetVisible(false);
+  from_sharp_ = gfx::ImageSkia();
   to_sharp_ = gfx::ImageSkia();
   to_blur_ = gfx::ImageSkia();
 }
 
 void KinSpaceTransitionOverlay::OnFrameTick() {
   const base::TimeTicks now = base::TimeTicks::Now();
-  const double dt = std::clamp((now - last_tick_).InSecondsF(), 0.001, 0.033);
+  const double elapsed = (now - anim_start_).InSecondsF();
+  const double dt = std::clamp((now - last_tick_).InSecondsF(), 0.001, 0.05);
   last_tick_ = now;
 
   if (warping_) {
@@ -2533,15 +2533,10 @@ void KinSpaceTransitionOverlay::OnFrameTick() {
     return;
   }
 
-  // Critically-damped spring (~120ms settle, zero overshoot)
-  constexpr double omega = 34.0;
-  const double disp = s_ - 1.0;
-  const double exp_term = std::exp(-omega * dt);
-  const double next_disp = (disp + (s_vel_ + omega * disp) * dt) * exp_term;
-  s_vel_ = (s_vel_ - omega * (s_vel_ + omega * disp) * dt) * exp_term;
-  s_ = 1.0 + next_disp;
-
-  if (std::abs(1.0 - s_) < 0.003 && std::abs(s_vel_) < 0.08) {
+  const double u = std::clamp(elapsed / kDurationSec, 0.0, 1.0);
+  // Quintic ease-out: 1 - (1 - u)^5 — 80% across in ~50ms, velvety settle
+  s_ = 1.0 - std::pow(1.0 - u, 5.0);
+  if (u >= 1.0) {
     Stop();
     return;
   }
@@ -2604,62 +2599,32 @@ void KinSpaceTransitionOverlay::OnPaint(gfx::Canvas* canvas) {
     return;
   }
 
+  // Pure full-width (100%) tack-sharp directional Quintic slide (zero blur, zero alpha fade)
   const float u = std::clamp(static_cast<float>(s_), 0.0f, 1.0f);
-  const float inv_u = 1.0f - u;
-  const float dir = static_cast<float>(direction_);
+  const float shift = u * W;
+  const int from_x =
+      static_cast<int>(std::round((direction_ > 0) ? -shift : shift));
+  const int to_x =
+      static_cast<int>(std::round((direction_ > 0) ? (W - shift) : (-W + shift)));
 
-  const float pad_x = 11.0f * inv_u;
-  const float pad_y = pad_x * (H / std::max(1.0f, W));
-  const float kick_x =
-      dir * 10.0f * static_cast<float>(travel_scale_) * std::pow(inv_u, 1.5f);
-  const int dx = static_cast<int>(std::round(-pad_x + kick_x));
-  const int dy = static_cast<int>(std::round(-pad_y));
-  const int dw = static_cast<int>(std::round(W + pad_x * 2.0f));
-  const int dh = static_cast<int>(std::round(H + pad_y * 2.0f));
-
+  cc::PaintFlags opaque;
+  opaque.setAntiAlias(false);
+  if (!from_sharp_.isNull() && from_sharp_.width() > 0) {
+    canvas->DrawImageInt(from_sharp_, 0, 0, from_sharp_.width(),
+                         from_sharp_.height(), from_x, 0, width(), height(),
+                         /*filter=*/false, opaque);
+  }
   if (!to_sharp_.isNull() && to_sharp_.width() > 0) {
-    cc::PaintFlags sf;
-    sf.setAntiAlias(true);
-    canvas->DrawImageInt(to_sharp_, 0, 0, to_sharp_.width(), to_sharp_.height(),
-                         dx, dy, dw, dh, true, sf);
+    canvas->DrawImageInt(to_sharp_, 0, 0, to_sharp_.width(),
+                         to_sharp_.height(), to_x, 0, width(), height(),
+                         /*filter=*/false, opaque);
   }
 
-  const float blur_amt = std::clamp(std::pow(inv_u, 1.05f) * 0.78f, 0.0f, 0.78f);
-  if (blur_amt > 0.015f && !to_blur_.isNull() && to_blur_.width() > 0) {
-    cc::PaintFlags bf;
-    bf.setAntiAlias(true);
-    bf.setAlphaf(blur_amt);
-    canvas->DrawImageInt(to_blur_, 0, 0, to_blur_.width(), to_blur_.height(),
-                         dx, dy, dw, dh, true, bf);
-  }
-
-  // Soft directional entry-edge glow
-  const uint8_t edge_alpha =
-      static_cast<uint8_t>(64.0f * std::pow(inv_u, 1.3f));
-  if (edge_alpha > 2) {
-    const float bloom_w = 64.0f;
-    cc::PaintFlags gf;
-    gf.setStyle(cc::PaintFlags::kFill_Style);
-    if (dir > 0) {
-      SkPoint pts[2] = {SkPoint::Make(W - bloom_w, 0), SkPoint::Make(W, 0)};
-      SkColor4f cols[2] = {
-          SkColor4f::FromColor(SkColorSetA(th.accent, 0)),
-          SkColor4f::FromColor(SkColorSetA(th.accent, edge_alpha)),
-      };
-      gf.setShader(cc::PaintShader::MakeLinearGradient(
-          pts, cols, nullptr, 2, SkTileMode::kClamp));
-      canvas->DrawRect(gfx::RectF(W - bloom_w, 0, bloom_w, H), gf);
-    } else {
-      SkPoint pts[2] = {SkPoint::Make(0, 0), SkPoint::Make(bloom_w, 0)};
-      SkColor4f cols[2] = {
-          SkColor4f::FromColor(SkColorSetA(th.accent, edge_alpha)),
-          SkColor4f::FromColor(SkColorSetA(th.accent, 0)),
-      };
-      gf.setShader(cc::PaintShader::MakeLinearGradient(
-          pts, cols, nullptr, 2, SkTileMode::kClamp));
-      canvas->DrawRect(gfx::RectF(0, 0, bloom_w, H), gf);
-    }
-  }
+  // 3px vertical seam shadow separating outgoing & incoming Spaces
+  const int seam_x = static_cast<int>(
+      std::round(static_cast<float>((direction_ > 0) ? to_x : from_x) - 1.5f));
+  canvas->FillRect(gfx::Rect(seam_x, 0, 3, height()),
+                   SkColorSetARGB(140, 0, 0, 0));
 }
 
 BEGIN_METADATA(KinSpaceTransitionOverlay)

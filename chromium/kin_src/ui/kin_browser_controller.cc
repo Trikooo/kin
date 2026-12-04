@@ -2025,12 +2025,7 @@ void KinBrowserController::SwitchToSpaceAnimated(size_t target_index,
   }
   if (target_index == cur_idx) {
     if (space_transition_ && space_transition_->IsWarping()) {
-      if (!last_viewport_snapshot_.drawsNothing()) {
-        space_transition_->Start(last_viewport_snapshot_,
-                                 explicit_dir != 0 ? explicit_dir : +1);
-      } else {
-        space_transition_->Stop();
-      }
+      space_transition_->Stop();
       if (const auto* nsp = tab_model_.ActiveSpace(); nsp && hud_) {
         hud_->ShowToast(u"Space: " + base::UTF8ToUTF16(nsp->name), 1600, false);
       }
@@ -2041,36 +2036,104 @@ void KinBrowserController::SwitchToSpaceAnimated(size_t target_index,
   const int dir =
       (explicit_dir != 0) ? explicit_dir : ((target_index > cur_idx) ? +1 : -1);
 
-  if (!tab_model_.SwitchSpaceByIndex(target_index)) return;
-  if (const auto* next_tab = tab_model_.ActiveTab()) {
-    ActivateKinTab(next_tab->id);
-  }
+  auto finish_switch = [this](size_t tgt, int anim_dir, SkBitmap from_bmp) {
+    if (!tab_model_.SwitchSpaceByIndex(tgt)) return;
+    if (const auto* next_tab = tab_model_.ActiveTab()) {
+      ActivateKinTab(next_tab->id);
+    }
 
-  // Capture destination viewport snapshot asynchronously for 120Hz Flash transition
-  if (auto* wc = ActiveWebContents()) {
-    if (auto* rwhv = wc->GetRenderWidgetHostView()) {
-      rwhv->CopyFromSurface(
-          gfx::Rect(), browser_view_->size(), base::Milliseconds(250),
-          base::BindOnce(
-              [](base::WeakPtr<KinBrowserController> self, int anim_dir,
-                 const content::CopyFromSurfaceResult& result) {
-                if (!self || !self->space_transition_) return;
-                if (result.has_value() && !result->bitmap.drawsNothing()) {
-                  self->last_viewport_snapshot_ = result->bitmap;
-                  self->space_transition_->Start(result->bitmap, anim_dir);
-                  self->BringOverlaysToFront();
-                } else {
-                  self->space_transition_->Stop();
-                }
-              },
-              weak_factory_.GetWeakPtr(), dir));
+    if (const auto* nsp = tab_model_.ActiveSpace(); nsp && hud_) {
+      hud_->ShowToast(u"Space: " + base::UTF8ToUTF16(nsp->name), 1600, false);
+    }
+    ScheduleSessionSave();
+
+    // Capture incoming Space snapshot for tack-sharp 150ms Quintic full-width slide
+    if (auto* wc = ActiveWebContents()) {
+      if (auto* rwhv = wc->GetRenderWidgetHostView()) {
+        rwhv->CopyFromSurface(
+            gfx::Rect(), browser_view_->size(), base::Milliseconds(250),
+            base::BindOnce(
+                [](base::WeakPtr<KinBrowserController> self, int d,
+                   SkBitmap outgoing,
+                   const content::CopyFromSurfaceResult& result) {
+                  if (!self || !self->space_transition_) return;
+                  if (result.has_value() && !result->bitmap.drawsNothing()) {
+                    self->last_viewport_snapshot_ = result->bitmap;
+                    self->space_transition_->Start(outgoing, result->bitmap, d);
+                    self->BringOverlaysToFront();
+                  } else {
+                    self->space_transition_->Stop();
+                  }
+                },
+                weak_factory_.GetWeakPtr(), anim_dir, std::move(from_bmp)));
+        return;
+      }
+    }
+    if (space_transition_) space_transition_->Stop();
+  };
+
+  // Capture outgoing Space frame first (unless already in Hyperdrive Warp)
+  if (space_transition_ && !space_transition_->IsWarping()) {
+    if (auto* wc = ActiveWebContents()) {
+      if (auto* rwhv = wc->GetRenderWidgetHostView()) {
+        rwhv->CopyFromSurface(
+            gfx::Rect(), browser_view_->size(), base::Milliseconds(250),
+            base::BindOnce(
+                [](base::WeakPtr<KinBrowserController> self, size_t tgt,
+                   int anim_dir,
+                   const content::CopyFromSurfaceResult& result) {
+                  if (!self) return;
+                  SkBitmap from_bmp =
+                      (result.has_value() && !result->bitmap.drawsNothing())
+                          ? result->bitmap
+                          : self->last_viewport_snapshot_;
+                  if (!from_bmp.drawsNothing()) {
+                    self->last_viewport_snapshot_ = from_bmp;
+                  }
+                  if (!self->tab_model_.SwitchSpaceByIndex(tgt)) return;
+                  if (const auto* next_tab = self->tab_model_.ActiveTab()) {
+                    self->ActivateKinTab(next_tab->id);
+                  }
+                  if (const auto* nsp = self->tab_model_.ActiveSpace();
+                      nsp && self->hud_) {
+                    self->hud_->ShowToast(
+                        u"Space: " + base::UTF8ToUTF16(nsp->name), 1600, false);
+                  }
+                  self->ScheduleSessionSave();
+                  if (auto* next_wc = self->ActiveWebContents()) {
+                    if (auto* next_rwhv = next_wc->GetRenderWidgetHostView()) {
+                      next_rwhv->CopyFromSurface(
+                          gfx::Rect(), self->browser_view_->size(),
+                          base::Milliseconds(250),
+                          base::BindOnce(
+                              [](base::WeakPtr<KinBrowserController> s, int d,
+                                 SkBitmap outgoing,
+                                 const content::CopyFromSurfaceResult& res) {
+                                if (!s || !s->space_transition_) return;
+                                if (res.has_value() &&
+                                    !res->bitmap.drawsNothing()) {
+                                  s->last_viewport_snapshot_ = res->bitmap;
+                                  s->space_transition_->Start(
+                                      outgoing, res->bitmap, d);
+                                  s->BringOverlaysToFront();
+                                } else {
+                                  s->space_transition_->Stop();
+                                }
+                              },
+                              self->weak_factory_.GetWeakPtr(), anim_dir,
+                              std::move(from_bmp)));
+                      return;
+                    }
+                  }
+                  if (self->space_transition_) self->space_transition_->Stop();
+                },
+                weak_factory_.GetWeakPtr(), target_index, dir));
+        return;
+      }
     }
   }
 
-  if (const auto* nsp = tab_model_.ActiveSpace(); nsp && hud_) {
-    hud_->ShowToast(u"Space: " + base::UTF8ToUTF16(nsp->name), 1600, false);
-  }
-  ScheduleSessionSave();
+  finish_switch(target_index, dir, last_viewport_snapshot_);
 }
 
 void KinBrowserController::LandSpaceWarp() {

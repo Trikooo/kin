@@ -394,7 +394,8 @@ class KinSettingsOverlay : public views::View,
 };
 
 // ============================================================================
-// KinSpaceTransitionOverlay — 120Hz Flash + 0.5s Hold-Warp Space Transitions
+// KinSpaceTransitionOverlay — Pure Full-Width Quintic Ease-Out Slide (150ms)
+// + 0.5s Hold `Space + s` Hyperdrive Warp
 // ============================================================================
 class KinSpaceTransitionOverlay : public views::View {
   METADATA_HEADER(KinSpaceTransitionOverlay, views::View)
@@ -404,7 +405,7 @@ class KinSpaceTransitionOverlay : public views::View {
 
   // direction = +1: moving right (new Space enters from right)
   // direction = -1: moving left  (new Space enters from left)
-  void Start(const SkBitmap& to_frame, int direction);
+  void Start(const SkBitmap& from_frame, const SkBitmap& to_frame, int direction);
   void StartWarp(const SkBitmap& backdrop_frame);
   bool IsWarping() const { return warping_; }
   void Stop();
@@ -414,6 +415,7 @@ class KinSpaceTransitionOverlay : public views::View {
  private:
   void OnFrameTick();
 
+  gfx::ImageSkia from_sharp_;
   gfx::ImageSkia to_sharp_;
   gfx::ImageSkia to_blur_;
   bool warping_ = false;
@@ -421,10 +423,10 @@ class KinSpaceTransitionOverlay : public views::View {
   double warp_fade_in_ = 0.0;
   int direction_ = +1;
   double s_ = 1.0;
-  double s_vel_ = 0.0;
-  double travel_scale_ = 1.0;
+  base::TimeTicks anim_start_;
   base::TimeTicks last_tick_;
   base::RepeatingTimer frame_timer_;
+  static constexpr double kDurationSec = 0.150;
 };
 
 }  // namespace kin_ui
