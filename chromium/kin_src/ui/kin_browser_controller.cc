@@ -432,6 +432,7 @@ constexpr char kFallbackDefaultKeybindings[] = R"JSON(
     { "key": "G", "command": "page.scrollBottom", "when": "mode == normal && overlay == none" },
     { "key": "r", "command": "nav.reload", "when": "mode == normal && overlay == none" },
     { "key": "x", "command": "tabs.closeCurrent", "when": "mode == normal && overlay == none" },
+    { "key": "mod+w", "command": "tabs.closeCurrent", "when": "true" },
     { "key": "j", "command": "overlay.selectNext", "when": "overlay == tab_list && !overlaySearch" },
     { "key": "k", "command": "overlay.selectPrev", "when": "overlay == tab_list && !overlaySearch" },
     { "key": "l", "command": "overlay.selectNext", "when": "overlay == tab_list && !overlaySearch" },
@@ -873,6 +874,10 @@ void KinBrowserController::LayoutOverlays(const gfx::Rect& bounds) {
     if (v) v->SetBoundsRect(bounds);
   }
   BringOverlaysToFront();
+  if (!bounds.IsEmpty() && mode_.overlay() == kin::OverlayKind::kCommandPalette &&
+      palette_ && palette_->GetVisible() && !palette_->Input()->HasFocus()) {
+    palette_->Input()->RequestFocus();
+  }
 }
 
 void KinBrowserController::BringOverlaysToFront() {
@@ -1169,6 +1174,10 @@ void KinBrowserController::CloseKinTab(uint64_t tab_id) {
     ActivateKinTab(active->id);
     UpdateEmptyState(/*open_palette_if_empty=*/false);
   } else {
+    if (mode_.overlay() == kin::OverlayKind::kTabList) {
+      mode_.DismissOverlay();
+      if (mode_.overlay() != kin::OverlayKind::kNone) mode_.DismissOverlay();
+    }
     UpdateEmptyState(/*open_palette_if_empty=*/true);
   }
   ScheduleSessionSave();
@@ -1339,6 +1348,11 @@ void KinBrowserController::DidFinishNavigation(
         base::Milliseconds(350));
   }
   mode_.OnNavigationCommitted(NowMs());
+  if (IsEmptyTabUrl(url) && IsActiveSpaceEmpty() &&
+      mode_.overlay() == kin::OverlayKind::kCommandPalette && palette_ &&
+      palette_->GetVisible() && !palette_->Input()->HasFocus()) {
+    palette_->Input()->RequestFocus();
+  }
   if (hud_) {
     hud_->SetMode(mode_.mode());
     hud_->UpdateCurrentUrl(base::UTF8ToUTF16(url),
@@ -1537,6 +1551,26 @@ void KinBrowserController::UpdateEmptyState(bool open_palette_if_empty) {
     } else {
       BringOverlaysToFront();
     }
+    // Re-assert focus on the Command Bar after Chromium's startup tab creation
+    // finishes showing the window (which otherwise steals focus to WebContents).
+    if (!has_cli_overlay &&
+        mode_.overlay() == kin::OverlayKind::kCommandPalette && palette_ &&
+        palette_->GetVisible()) {
+      auto ensure_focus = [](base::WeakPtr<KinBrowserController> self) {
+        if (!self || !self->attached_) return;
+        if (self->mode_.overlay() == kin::OverlayKind::kCommandPalette &&
+            self->palette_ && self->palette_->GetVisible() &&
+            !self->palette_->Input()->HasFocus()) {
+          self->palette_->Input()->RequestFocus();
+        }
+      };
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(ensure_focus, weak_factory_.GetWeakPtr()),
+          base::Milliseconds(120));
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(ensure_focus, weak_factory_.GetWeakPtr()),
+          base::Milliseconds(350));
+    }
   }
 }
 
@@ -1546,8 +1580,8 @@ void KinBrowserController::NavigateActiveOrNew(const std::string& url,
   if (!gurl.is_valid()) return;
   auto* wc = ActiveWebContents();
   const bool reuse_placeholder =
-      wc && (IsActiveSpaceEmpty() || KinTabForWebContents(wc) == 0 ||
-             IsEmptyTabUrl(wc->GetVisibleURL().spec()));
+      wc && KinTabForWebContents(wc) == 0 &&
+      IsEmptyTabUrl(wc->GetVisibleURL().spec());
   if ((new_tab && !reuse_placeholder) || !wc) {
     wc = chrome::AddAndReturnTabAt(browser_view_->browser(), gurl, -1,
                                    /*foreground=*/true);
@@ -2761,6 +2795,17 @@ bool KinBrowserController::HandleKeyCore(const kin::KeyEvent& kev,
                                          bool meta) {
   const bool no_mods = !ctrl && !alt && !shift && !meta;
 
+  // Intercept Ctrl+W / Cmd+W so closing the last tab never closes the window
+  // via Chromium's native IDC_CLOSE_TAB accelerator; instead routes through
+  // Kin's CloseKinTab() -> themed empty canvas + `t` Command Bar.
+  if (is_press && !is_repeat && (ctrl || meta) && !alt && !shift &&
+      vkey == ui::VKEY_W) {
+    if (!IsActiveSpaceEmpty()) {
+      ExecuteCommand("tabs.closeCurrent");
+    }
+    return true;
+  }
+
   // Commit Ctrl+Tab switcher immediately when Ctrl is released
   if (ctrl_tab_active_) {
     if (!is_press && (vkey == ui::VKEY_CONTROL || vkey == ui::VKEY_LCONTROL ||
@@ -2978,6 +3023,11 @@ KinBrowserController::PreHandleKeyboardEvent(
     return content::KeyboardEventProcessingResult::NOT_HANDLED;
   }
 
+  if (mode_.overlay() == kin::OverlayKind::kCommandPalette && palette_ &&
+      palette_->GetVisible() && !palette_->Input()->HasFocus()) {
+    palette_->Input()->RequestFocus();
+  }
+
   kin::KeyEvent kev = TranslateWebKeyEvent(event, NowMs());
   if (type == blink::WebInputEvent::Type::kChar) {
     if (mode_.ShouldSuppressFollowup(kev)) {
@@ -3026,6 +3076,14 @@ void KinBrowserController::OnKeyEvent(ui::KeyEvent* event) {
   // Only defer to PreHandleKeyboardEvent when the web page actually holds
   // focus; otherwise handle keys here so shortcuts work even on blank/startup.
   if (!overlay_or_modal && !release_cleanup && web_contents_focused) return;
+
+  // If the Command Bar is visible but lost focus (e.g. startup focus steal),
+  // immediately reclaim focus so typing works right away.
+  if (event->type() == ui::EventType::kKeyPressed &&
+      mode_.overlay() == kin::OverlayKind::kCommandPalette && palette_ &&
+      palette_->GetVisible() && !palette_->Input()->HasFocus()) {
+    palette_->Input()->RequestFocus();
+  }
 
   kin::KeyEvent kev = TranslateUiKeyEvent(*event, NowMs());
   if (HandleKeyCore(kev, event->key_code(),

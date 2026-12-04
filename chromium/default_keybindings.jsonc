@@ -61,6 +61,7 @@
     { "key": "G", "command": "page.scrollBottom", "when": "mode == normal && overlay == none" },
     { "key": "r", "command": "nav.reload", "when": "mode == normal && overlay == none" },
     { "key": "x", "command": "tabs.closeCurrent", "when": "mode == normal && overlay == none" },
+    { "key": "mod+w", "command": "tabs.closeCurrent", "when": "true" },
 
     // Overlay Navigation
     { "key": "j", "command": "overlay.selectNext", "when": "overlay == tab_list && !overlaySearch" },
