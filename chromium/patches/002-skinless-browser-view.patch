@@ -10,6 +10,28 @@ index 41dec51267..c54d4c5bd9 100644
      "//chrome/browser/ui:accelerator_table",
      "//chrome/browser/ui:browser_actions",
      "//chrome/browser/ui:browser_command_controller",
+diff --git i/chrome/browser/ui/views/frame/app_menu_button.cc w/chrome/browser/ui/views/frame/app_menu_button.cc
+index 6917e720a4..621b0381d3 100644
+--- i/chrome/browser/ui/views/frame/app_menu_button.cc
++++ w/chrome/browser/ui/views/frame/app_menu_button.cc
+@@ -57,10 +57,13 @@ views::BubbleAnchor AppMenuButton::GetAnchor() {
+   // in certain cases (e.g. content-fullscreen). In this case, use the fallback
+   // anchor instead.
+   auto* const elements = BrowserElementsViews::From(this);
+-  CHECK(elements);
+-  auto* const element = elements->GetElement(kFallbackPopupAnchorElementId);
+-  CHECK(element);
+-  return views::BubbleAnchor(element);
++  if (elements) {
++    if (auto* const element =
++            elements->GetElement(kFallbackPopupAnchorElementId)) {
++      return views::BubbleAnchor(element);
++    }
++  }
++  return views::BubbleAnchor(this);
+ }
+ 
+ bool AppMenuButton::IsDrawn() const {
 diff --git i/chrome/browser/ui/views/frame/browser_frame_view_layout_linux.cc w/chrome/browser/ui/views/frame/browser_frame_view_layout_linux.cc
 index ff33d202a1..507353dc6c 100644
 --- i/chrome/browser/ui/views/frame/browser_frame_view_layout_linux.cc
@@ -193,3 +215,19 @@ index 774233ee32..0cd1122668 100644
    return GetShowWindowTitleBar();
  }
  
+diff --git i/chrome/browser/ui/views/session_crashed_bubble_view.cc w/chrome/browser/ui/views/session_crashed_bubble_view.cc
+index fa9552d6ac..151805f558 100644
+--- i/chrome/browser/ui/views/session_crashed_bubble_view.cc
++++ w/chrome/browser/ui/views/session_crashed_bubble_view.cc
+@@ -318,6 +318,11 @@ void ShowSessionCrashedBubbleIfNotOffTheRecordProfile(
+     BrowserWindowInterface* browser,
+     bool skip_tab_checking) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
++  // Kin Browser manages session restore directly via ~/.config/kin/session.json
++  // and has no toolbar anchor for Chrome's session-crashed bubble.
++  if (/* DISABLES CODE */ (true)) {
++    return;
++  }
+   if (browser->GetProfile()->IsOffTheRecord()) {
+     return;
+   }
