@@ -859,6 +859,11 @@ void KinBrowserController::DetachFromBrowserView() {
 
 void KinBrowserController::LayoutOverlays(const gfx::Rect& bounds) {
   if (!attached_) return;
+  if (!pre_target_installed_ && browser_view_ && browser_view_->GetWidget() &&
+      browser_view_->GetWidget()->GetNativeWindow()) {
+    browser_view_->GetWidget()->GetNativeWindow()->AddPreTargetHandler(this);
+    pre_target_installed_ = true;
+  }
   views::View* all[] = {empty_backdrop_,   space_transition_, hud_,
                         tab_switcher_,     ctrl_tab_switcher_, palette_,
                         keybinds_overlay_, settings_overlay_,  history_overlay_,
@@ -1035,6 +1040,16 @@ void KinBrowserController::InitSpacesAndBridgeExistingTabs() {
     if (!wc || KinTabForWebContents(wc) != 0) continue;
     const std::string url = wc->GetVisibleURL().spec();
     if (IsEmptyTabUrl(url)) {
+      if (const auto* active = tab_model_.ActiveTab();
+          active && WebContentsForKinTab(active->id) == nullptr &&
+          !IsEmptyTabUrl(active->url)) {
+        wc_by_kin_id_[active->id] = wc;
+        kin_id_by_wc_[wc] = active->id;
+        wc->GetController().LoadURL(GURL(active->url), content::Referrer(),
+                                    ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
+                                    std::string());
+        continue;
+      }
       if (url != "about:blank") {
         wc->GetController().LoadURL(GURL("about:blank"), content::Referrer(),
                                     ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
@@ -1092,10 +1107,19 @@ void KinBrowserController::ActivateKinTab(uint64_t tab_id) {
     // Lazy-materialize restored tab from session.json
     for (const auto& t : tab_model_.tabs()) {
       if (t.id == tab_id && !t.url.empty()) {
-        syncing_tab_strip_ = true;
-        wc = chrome::AddAndReturnTabAt(browser_view_->browser(), GURL(t.url),
-                                       -1, /*foreground=*/true);
-        syncing_tab_strip_ = false;
+        content::WebContents* cur_wc = ActiveWebContents();
+        if (cur_wc && KinTabForWebContents(cur_wc) == 0 &&
+            IsEmptyTabUrl(cur_wc->GetVisibleURL().spec())) {
+          wc = cur_wc;
+          wc->GetController().LoadURL(GURL(t.url), content::Referrer(),
+                                      ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
+                                      std::string());
+        } else {
+          syncing_tab_strip_ = true;
+          wc = chrome::AddAndReturnTabAt(browser_view_->browser(), GURL(t.url),
+                                         -1, /*foreground=*/true);
+          syncing_tab_strip_ = false;
+        }
         if (wc) {
           wc_by_kin_id_[tab_id] = wc;
           kin_id_by_wc_[wc] = tab_id;
@@ -1222,6 +1246,18 @@ void KinBrowserController::OnTabStripModelChanged(
     for (const auto& contents : change.GetInsert()->contents) {
       const std::string url = contents.contents->GetVisibleURL().spec();
       if (IsEmptyTabUrl(url)) {
+        // Materialize restored active tab from session.json into Chromium's
+        // initial blank/NTP placeholder tab so startup never stalls on black.
+        if (const auto* active = tab_model_.ActiveTab();
+            active && WebContentsForKinTab(active->id) == nullptr &&
+            !IsEmptyTabUrl(active->url)) {
+          wc_by_kin_id_[active->id] = contents.contents;
+          kin_id_by_wc_[contents.contents] = active->id;
+          contents.contents->GetController().LoadURL(
+              GURL(active->url), content::Referrer(),
+              ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
+          continue;
+        }
         if (url != "about:blank") {
           contents.contents->GetController().LoadURL(
               GURL("about:blank"), content::Referrer(),
@@ -2981,7 +3017,15 @@ void KinBrowserController::OnKeyEvent(ui::KeyEvent* event) {
       event->type() == ui::EventType::kKeyReleased &&
       (held_scroll_dir_ != 0 || space_held_ || space_warp_active_);
 
-  if (!overlay_or_modal && !release_cleanup) return;
+  bool web_contents_focused = false;
+  if (auto* wc = ActiveWebContents()) {
+    if (auto* rwhv = wc->GetRenderWidgetHostView()) {
+      web_contents_focused = rwhv->HasFocus();
+    }
+  }
+  // Only defer to PreHandleKeyboardEvent when the web page actually holds
+  // focus; otherwise handle keys here so shortcuts work even on blank/startup.
+  if (!overlay_or_modal && !release_cleanup && web_contents_focused) return;
 
   kin::KeyEvent kev = TranslateUiKeyEvent(*event, NowMs());
   if (HandleKeyCore(kev, event->key_code(),
