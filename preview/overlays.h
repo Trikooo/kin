@@ -321,8 +321,8 @@ class SettingsOverlay : public QWidget {
   QString capturing_id_;
 };
 
-// 120Hz directional "Flash" Space switch transition:
-// 0ms instant cut + 22px micro-kick snap + directional cinema-shutter blur + sweeping light band.
+// Pure full-width directional Space slide (Quintic ease-out 1-(1-t)^5, 150ms, zero blur)
+// + 0.5s Hold `Space + s` Hyperdrive Warp.
 class SpaceTransitionOverlay : public QWidget {
  public:
   explicit SpaceTransitionOverlay(QWidget* parent = nullptr);
@@ -338,6 +338,7 @@ class SpaceTransitionOverlay : public QWidget {
   void paintEvent(QPaintEvent* event) override;
 
  private:
+  QPixmap from_sharp_;
   QPixmap to_sharp_;
   QPixmap to_blur_;
   bool warping_ = false;
@@ -345,11 +346,10 @@ class SpaceTransitionOverlay : public QWidget {
   double warp_fade_in_ = 0.0;
   int direction_ = +1;
   double s_ = 1.0;
-  double s_vel_ = 0.0;
-  double travel_scale_ = 1.0;
   QElapsedTimer clock_;
   qint64 last_ns_ = 0;
   QTimer frame_timer_;
+  static constexpr double kDurationSec = 0.150;
 };
 
 }  // namespace kin_preview
